@@ -130,12 +130,10 @@ namespace SA.Reactions
 
         static void BeginBlend(EntityManager manager, Entity rig, ref Ragdoll ragdoll)
         {
-            if (!manager.HasComponent<TransitionIntent>(rig) || ragdoll.BlendSeconds <= 0f)
+            if (!manager.HasBuffer<TransitionIntent>(rig) || ragdoll.BlendSeconds <= 0f)
                 return;
-            var intent = manager.GetComponentData<TransitionIntent>(rig);
-            intent.Pending = true;
-            intent.Seconds = ragdoll.BlendSeconds;
-            manager.SetComponentData(rig, intent);
+            var intents = manager.GetBuffer<TransitionIntent>(rig);
+            TransitionPlayback.Inertialize(ref intents, ragdoll.BlendSeconds);
             ragdoll.BlendLeft = ragdoll.BlendSeconds;
         }
 

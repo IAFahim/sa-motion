@@ -27,7 +27,7 @@ A command that reuses an existing state (the same clip, layer, mode, mask and sy
 
 ## Transitions
 
-`TransitionIntent` is `Request`, `Seconds`, `Elapsed` and `Pending`, 28 bytes like the Unity component. `Pending` is a byte, 0 or 1, as `ClipState.Synced` is. `TransitionPlayback.Play`, `PlaySynced` and `Blend` return `Start`, `Keep` or `Misuse` from `TransitionRequests.Decide`, keyed by `Membership`, a hash of layer, mode, mask and the clip indices in order. `Start` sets `Request`, `Seconds` and `Pending`, then plays with a restart and no fade. `Keep` re-issues the same command on the existing states without a restart, so a repeated call rewinds nothing and a `Blend` only moves its weights. `Misuse` changes nothing. `PlaySynced` gives the new state the phase of the strongest looping state of the layer, unless the call restarts or does not loop.
+`TransitionIntent` is `Request`, `Seconds`, `Elapsed` and `Pending`, 28 bytes, one per character. The Unity package keeps one per layer instead, with the layer's mask, so a switch smooths only the bones that layer covers. `Pending` is a byte, 0 or 1, as `ClipState.Synced` is. `TransitionPlayback.Play`, `PlaySynced` and `Blend` return `Start`, `Keep` or `Misuse` from `TransitionRequests.Decide`, keyed by `Membership`, a hash of layer, mode, mask and the clip indices in order. `Start` sets `Request`, `Seconds` and `Pending`, then plays with a restart and no fade. `Keep` re-issues the same command on the existing states without a restart, so a repeated call rewinds nothing and a `Blend` only moves its weights. `Misuse` changes nothing. `PlaySynced` gives the new state the phase of the strongest looping state of the layer, unless the call restarts or does not loop.
 
 ## Totality
 
