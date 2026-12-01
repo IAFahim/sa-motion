@@ -16,6 +16,7 @@ namespace SA.Reactions.Tests
         const float StepHeight = 0.12f;
         const float StepMidMargin = 0.3f;
         const float AnchorMillimetres = 2f;
+        const float PlantedMillimetresPerSecond = 20f;
 
         static readonly float TiltSlope = (float)Math.Tan(7.72 * Math.PI / 180.0);
         static readonly FootShape Shape = new FootShape
@@ -30,6 +31,7 @@ namespace SA.Reactions.Tests
             public int PlantedFrames;
             public int TotalFrames;
             public readonly System.Collections.Generic.List<byte> Planted = new System.Collections.Generic.List<byte>();
+            public readonly System.Collections.Generic.List<float> PlantedContactSpeeds = new System.Collections.Generic.List<float>();
             public float MaxSteadyGap;
             public int SteadySamples;
             public float MaxStepMidGap;
@@ -95,6 +97,7 @@ namespace SA.Reactions.Tests
             var blendFrames = (int)Math.Ceiling(parameters.BlendSeconds / dt);
             var previous = new byte[2];
             var age = new int[2];
+            var lastContact = new Float3[2];
             for (var loop = 0; loop < loops; loop++)
             {
                 for (var f = 0; f < frames; f++)
@@ -132,6 +135,9 @@ namespace SA.Reactions.Tests
                     {
                         if (states[leg].Planted == 1) age[leg]++;
                         else age[leg] = 0;
+                        var moved = poses[leg].Contact - lastContact[leg];
+                        var contactSpeed = (float)Math.Sqrt(Float3.Dot(moved, moved)) / dt;
+                        lastContact[leg] = poses[leg].Contact;
                         if (loop == 0)
                         {
                             previous[leg] = states[leg].Planted;
@@ -140,6 +146,7 @@ namespace SA.Reactions.Tests
                         }
                         result.TotalFrames++;
                         if (states[leg].Planted == 1) result.PlantedFrames++;
+                        if (states[leg].Planted == 1 && previous[leg] == 1) result.PlantedContactSpeeds.Add(contactSpeed);
                         if (states[leg].Planted == 1 && previous[leg] == 0) result.Events[leg]++;
                         previous[leg] = states[leg].Planted;
                         result.Planted.Add(states[leg].Planted);
@@ -269,6 +276,10 @@ namespace SA.Reactions.Tests
                 Assert.Greater(result.StepMidSamples, 0);
                 Assert.LessOrEqual(result.MaxStepMidGap * 1000f, AnchorMillimetres);
             }
+            var speeds = result.PlantedContactSpeeds.ToArray();
+            Assert.Greater(speeds.Length, 0);
+            System.Array.Sort(speeds);
+            Assert.Less(speeds[speeds.Length / 2] * 1000f, PlantedMillimetresPerSecond);
         }
 
         [Test]
