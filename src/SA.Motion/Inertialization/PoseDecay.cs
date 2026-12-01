@@ -76,16 +76,32 @@ namespace SA.Motion.Inertialization
             }
             if (!PositionOffset.IsFinite || !PositionVelocity.IsFinite || !RotationOffset.IsFinite || !RotationVelocity.IsFinite)
                 return false;
-            var u = (double)elapsed / duration;
-            var inverse = 1.0 - u;
-            var b0 = inverse * inverse * inverse * (1.0 + 3.0 * u + 6.0 * u * u);
-            var b1 = u * inverse * inverse * inverse * (1.0 + 3.0 * u) * duration;
-            var position = destination.Position + PositionOffset * (float)b0 + PositionVelocity * (float)b1;
-            var rotation = RotationOffset * (float)b0 + RotationVelocity * (float)b1;
+            var position = destination.Position + Offset(PositionOffset, PositionVelocity, elapsed, duration);
+            var rotation = Offset(RotationOffset, RotationVelocity, elapsed, duration);
             if (!position.IsFinite || !rotation.IsFinite)
                 return false;
             output = new Pose { Position = position, Rotation = Quaternion.Normalize(Quaternion.Multiply(RotationVector.Exp(rotation), Quaternion.Normalize(destination.Rotation))), Scale = destination.Scale };
             return true;
+        }
+
+        public const double LandingReach = 2.5;
+
+        public static double Landing(Float3 offset, Float3 velocity, double duration)
+        {
+            var toward = Float3.Dot(offset, velocity);
+            return toward < 0f ? Math.Min(duration, -LandingReach * Float3.Dot(offset, offset) / toward) : duration;
+        }
+
+        static Float3 Offset(Float3 offset, Float3 velocity, float elapsed, float duration)
+        {
+            var span = Landing(offset, velocity, duration);
+            if (span <= Scalar.DurationEpsilon || elapsed >= span)
+                return Float3.Zero;
+            var u = elapsed / span;
+            var inverse = 1.0 - u;
+            var b0 = inverse * inverse * inverse * (1.0 + 3.0 * u + 6.0 * u * u);
+            var b1 = u * inverse * inverse * inverse * (1.0 + 3.0 * u) * span;
+            return offset * (float)b0 + velocity * (float)b1;
         }
     }
 }

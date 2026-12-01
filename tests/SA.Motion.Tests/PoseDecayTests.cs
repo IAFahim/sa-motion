@@ -53,6 +53,7 @@ public class PoseDecayTests
     public void NoncommutingRotationMatchesOutgoingAngularVelocity()
     {
         var random = new Random(20261103);
+        var applied = 0;
         for (var i = 0; i < 200; i++)
         {
             var axis = new Float3((float)random.NextDouble(), (float)random.NextDouble(), (float)random.NextDouble());
@@ -70,14 +71,26 @@ public class PoseDecayTests
             firstTarget.Rotation = Quaternion.Multiply(RotationVector.Exp(wIn * h), incoming.Rotation);
             var halfTarget = incoming;
             halfTarget.Rotation = Quaternion.Multiply(RotationVector.Exp(wIn * (h * 0.5f)), incoming.Rotation);
-            Assert.True(decay.TryApply(firstTarget, h, 0.5f, out var first));
-            Assert.True(decay.TryApply(halfTarget, h * 0.5f, 0.5f, out var half));
-            var firstSlope = RotationVector.Log(Quaternion.Multiply(first.Rotation, Quaternion.InverseUnit(start.Rotation))) / h;
-            var halfSlope = RotationVector.Log(Quaternion.Multiply(half.Rotation, Quaternion.InverseUnit(start.Rotation))) / (h * 0.5f);
-            Near(wOut, halfSlope * 2f - firstSlope, 0.003f);
+            Quaternion Unclamped(Pose target, float t) => Quaternion.Multiply(RotationVector.Exp(decay.RotationOffset + decay.RotationVelocity * t), target.Rotation);
+            Near(wOut, Slope(start.Rotation, Unclamped(halfTarget, h * 0.5f), Unclamped(firstTarget, h), h), 0.003f);
+            if (PoseDecay.Landing(decay.RotationOffset, decay.RotationVelocity, 0.5) > 100 * h)
+            {
+                Assert.True(decay.TryApply(firstTarget, h, 0.5f, out var first));
+                Assert.True(decay.TryApply(halfTarget, h * 0.5f, 0.5f, out var half));
+                Near(wOut, Slope(start.Rotation, half.Rotation, first.Rotation, h), 0.003f);
+                applied++;
+            }
             Assert.True(decay.TryApply(firstTarget, 0.5f, 0.5f, out var end));
             Assert.Equal(firstTarget, end);
         }
+        Assert.InRange(applied, 150, 200);
+    }
+
+    static Float3 Slope(Quaternion start, Quaternion half, Quaternion first, float h)
+    {
+        var firstSlope = RotationVector.Log(Quaternion.Multiply(first, Quaternion.InverseUnit(start))) / h;
+        var halfSlope = RotationVector.Log(Quaternion.Multiply(half, Quaternion.InverseUnit(start))) / (h * 0.5f);
+        return halfSlope * 2f - firstSlope;
     }
 
     [Fact]
@@ -119,5 +132,56 @@ public class PoseDecayTests
         for (var i = 0; i < 10000; i++) decay.TryApply(Pose.Identity, .2f, .5f, out pose);
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         Assert.True(pose.Position.X > 0);
+    }
+
+    [Fact]
+    public void FastApproachLandsEarlyInsteadOfPassingTheTarget()
+    {
+        var outgoing = At(new Float3(0.1f, 0, 0), Quaternion.Identity);
+        var incoming = At(Float3.Zero, Quaternion.Identity);
+        var closing = new PoseVelocity(new Float3(-4, 0, 0), Float3.Zero);
+        Assert.True(PoseDecay.TryCreate(outgoing, closing, incoming, default, out var decay));
+        var landing = PoseDecay.Landing(decay.PositionOffset, decay.PositionVelocity, 0.5);
+        Assert.Equal(2.5 * 0.1 / 4, landing, 5);
+        const float h = 1e-4f;
+        Assert.True(decay.TryApply(incoming, h, 0.5f, out var first));
+        Near(closing.Linear, (first.Position - outgoing.Position) / h, 0.01f);
+        for (var t = 0f; t <= 0.5f; t += 0.002f)
+        {
+            Assert.True(decay.TryApply(incoming, t, 0.5f, out var pose));
+            Assert.True(pose.Position.X >= -1e-6f, $"crossed at {t}: {pose.Position.X}");
+        }
+        Assert.True(decay.TryApply(incoming, (float)landing + 1e-6f, 0.5f, out var landed));
+        Assert.Equal(incoming.Position, landed.Position);
+        Assert.True(decay.TryApply(incoming, (float)landing * 0.5f, 0.5f, out var midway));
+        Assert.True(midway.Position.X > 0 && midway.Position.X < outgoing.Position.X);
+    }
+
+    [Fact]
+    public void NoChannelEverPassesItsTarget()
+    {
+        var random = new Random(20261130);
+        Float3 Next(float scale) => new((float)(random.NextDouble() * 2 - 1) * scale, (float)(random.NextDouble() * 2 - 1) * scale, (float)(random.NextDouble() * 2 - 1) * scale);
+        for (var i = 0; i < 500; i++)
+        {
+            var incoming = At(Next(1), RotationVector.Exp(Next(1)));
+            var outgoing = At(incoming.Position + Next(0.3f), Quaternion.Multiply(RotationVector.Exp(Next(1)), incoming.Rotation));
+            Assert.True(PoseDecay.TryCreate(outgoing, new PoseVelocity(Next(20), Next(8)), incoming, default, out var decay));
+            for (var t = 0f; t <= 0.4f; t += 0.004f)
+            {
+                Assert.True(decay.TryApply(incoming, t, 0.4f, out var pose));
+                Assert.True(Float3.Dot(pose.Position - incoming.Position, decay.PositionOffset) >= -1e-6f);
+                var rotation = RotationVector.Log(Quaternion.Multiply(pose.Rotation, Quaternion.InverseUnit(incoming.Rotation)));
+                Assert.True(Float3.Dot(rotation, decay.RotationOffset) >= -1e-4f);
+            }
+        }
+    }
+
+    [Fact]
+    public void OutwardVelocityKeepsTheFullDuration()
+    {
+        Assert.Equal(0.5, PoseDecay.Landing(new Float3(0.1f, 0, 0), new Float3(4, 0, 0), 0.5));
+        Assert.Equal(0.5, PoseDecay.Landing(new Float3(0.1f, 0, 0), new Float3(0, 4, 0), 0.5));
+        Assert.Equal(0.5, PoseDecay.Landing(new Float3(0.1f, 0, 0), new Float3(-0.1f, 0, 0), 0.5));
     }
 }

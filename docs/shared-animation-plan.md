@@ -484,9 +484,9 @@ e(u)  = b0(u)*e0 + D*b1(u)*d0
 outputPosition(t) = destinationPosition(t) + e(u)
 ```
 
-The offset starts at e0 with derivative d0, and reaches zero offset, velocity, and acceleration at D. Initial offset acceleration is zero; matching the outgoing acceleration is not promised. Evaluate once per character the two basis values, then apply them to all bones. At elapsed>=D return the raw destination exactly and retire the offset. Nonpositive duration is an explicit cut; nonfinite input yields a diagnostic and a defined reset.
+The offset starts at e0 with derivative d0, and reaches zero offset, velocity, and acceleration at D. Initial offset acceleration is zero; matching the outgoing acceleration is not promised. At elapsed>=D return the raw destination exactly and retire the offset. Nonpositive duration is an explicit cut; nonfinite input yields a diagnostic and a defined reset.
 
-This can overshoot when the outgoing velocity is large. Exact derivative matching and monotone radial decay are different policies. Do not silently clamp the derivative and continue claiming exact matching. A content/profile safety bound may explicitly choose a cut or a separate clamped policy, with that result reported.
+Along e0 the offset is `|e0|*(1-u)^3*(1+(3+k)u+(6+3k)u^2)` with `k = D*dot(d0,e0)/|e0|^2`, which keeps its sign on [0,1] exactly when `k >= -2.5`. A faster approach would carry the bone past its target and back, so each channel (position, rotation) lands at its own `D' = min(D, -2.5*|e0|^2/dot(d0,e0))` when `dot(d0,e0) < 0`, and at D otherwise (`PoseDecay.Landing`). The derivative is not clamped: the offset still starts at e0 with derivative d0, and only the landing moves earlier. Outward velocity is kept, since with `k >= 0` every coefficient is positive and the offset cannot cross. An offset that is nearly zero while closing lands almost at once, the one case where exact matching and no crossing cannot both hold; crossing is the visible defect, so it gives way.
 
 ### 10.3 Rotation: use the logarithm and the correct angular frames
 

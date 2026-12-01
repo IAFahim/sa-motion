@@ -51,7 +51,7 @@ The checked-in `families/humanoid-v1.safamily` is a draft. Its 56 expanded local
 
 ## Smoothing and time
 
-PoseDecay stores four Float3 values: initial position/rotation offsets and their velocities, 48 bytes. Duration and elapsed belong to character state. It uses the finite quintic basis and inverse SO(3) left Jacobian in plan section 10. Noncommuting incoming angular velocity is rotated into the correction frame before computing the offset derivative.
+PoseDecay stores four Float3 values: initial position/rotation offsets and their velocities, 48 bytes. Duration and elapsed belong to character state. It uses the finite quintic basis and inverse SO(3) left Jacobian in plan section 10, and each channel lands early enough never to pass its target (`PoseDecay.Landing`, plan section 10.2). Noncommuting incoming angular velocity is rotated into the correction frame before computing the offset derivative.
 
 Supply incoming velocities for a new positive-duration boundary. The core receives data, never an evaluator callback. Prepare raw target poses at simulation boundary times -h/+h through sample/blend/retarget, then call PoseVelocity.TryBetween with interval 2h. Include incoming sample rates and changing blend weights; use a one-sided derivative at clamped endpoints. These are estimates; exact boundary algebra does not make finite differences exact derivatives of arbitrary content.
 
