@@ -75,7 +75,8 @@ namespace SA.Motion.Legs
             var slack = wasPlanted ? Flat(contact - state.Anchor, state.AnchorNormal) : Float3.Zero;
             var drift = wasPlanted ? LegMath.Length(slack) : 0f;
             var speed = state.HasPrevious != 0 && dt > 0f ? LegMath.Length(Flat((contact - state.PreviousContact) / dt - input.GroundVelocity, normal)) : 0f;
-            var plant = Planting.Decide(wasPlanted, ground, height, rise, speed, drift, input.ContactAuthored, input.Contact, p);
+            var footing = wasPlanted && ground ? Float3.Dot(state.Anchor - input.Ground.Point, normal) : 0f;
+            var plant = Planting.Decide(wasPlanted, ground, height, rise, speed, drift, footing, input.ContactAuthored, input.Contact, p);
             var aligned = plant ? Fulcrum.Tilted(foot, up, wasPlanted ? state.AnchorNormal : normal, p.SlopeAlign, p.MaxSlopeAlign) : foot;
             var tilted = plant && !Same(aligned, foot);
             var plantedHeel = tilted ? Quaternion.Rotate(aligned, shape.Heel) : heelArm;
