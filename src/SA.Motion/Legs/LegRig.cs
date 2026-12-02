@@ -83,8 +83,12 @@ namespace SA.Motion.Legs
             var plantedBall = tilted ? Quaternion.Rotate(aligned, shape.Ball) : ballArm;
             if (plant && !wasPlanted)
             {
+                var shown = state.Output.Count != 0 && state.Output.Current.Rotation.IsValidRotation;
                 var current = state.Output.Count != 0 ? state.Output.Current.Position : input.Ankle + lift;
-                var anchor = current - Fulcrum.Ankle(Float3.Zero, normal, plantedHeel, plantedBall, p.TurnPivot, p.HeelRoll, p.BallRoll, p.RollBand);
+                var shownFoot = shown ? LegMath.Unit(state.Output.Current.Rotation) : aligned;
+                var shownHeel = shown ? Quaternion.Rotate(shownFoot, shape.Heel) : plantedHeel;
+                var shownBall = shown ? Quaternion.Rotate(shownFoot, shape.Ball) : plantedBall;
+                var anchor = current - Fulcrum.Ankle(Float3.Zero, normal, shownHeel, shownBall, p.TurnPivot, p.HeelRoll, p.BallRoll, p.RollBand);
                 state.Anchor = anchor - normal * Float3.Dot(anchor - input.Ground.Point, normal);
                 state.AnchorNormal = normal;
                 slack = Flat(contact - state.Anchor, state.AnchorNormal);
@@ -131,10 +135,16 @@ namespace SA.Motion.Legs
             }
             else if (state.Changed != 0)
             {
-                state.Blend = PoseTransition.Create(state.Output, target, p.BlendSeconds);
+                state.Blend = planted
+                    ? PoseTransition.Create(OnContact(state.Output, shape, state.AnchorNormal, p), OnContact(target, shape, state.AnchorNormal, p), p.BlendSeconds)
+                    : PoseTransition.Create(state.Output, target, p.BlendSeconds);
                 state.BlendElapsed = 0f;
             }
-            var output = Settled(state.Blend, state.BlendElapsed) ? target : PoseTransition.Apply(ref state.Blend, target, state.BlendElapsed);
+            var output = Settled(state.Blend, state.BlendElapsed)
+                ? target
+                : planted
+                    ? OnAnkle(PoseTransition.Apply(ref state.Blend, OnContact(target, shape, state.AnchorNormal, p), state.BlendElapsed), shape, state.AnchorNormal, p)
+                    : PoseTransition.Apply(ref state.Blend, target, state.BlendElapsed);
             state.BlendElapsed = Scalar.Min(state.BlendElapsed + dt, ElapsedCap);
             state.Output.Capture(output, dt);
             var weightedAnkle = ankle + (output.Position - ankle) * p.Weight;
@@ -146,11 +156,31 @@ namespace SA.Motion.Legs
                 Lower = LegMath.Unit(reach.Valid ? Quaternion.Multiply(reach.LowerDelta, input.Lower) : input.Lower),
                 Foot = weightedFoot,
                 Ankle = reach.Valid ? reach.Ankle : ankle,
-                Contact = planted ? state.Anchor : weightedAnkle + Quaternion.Rotate(weightedFoot, Fulcrum.Pivot(shape, p.TurnPivot)),
+                Contact = planted ? (reach.Valid ? reach.Ankle : ankle) - Lever(weightedFoot, shape, state.AnchorNormal, p) : weightedAnkle + Quaternion.Rotate(weightedFoot, Fulcrum.Pivot(shape, p.TurnPivot)),
                 Stretch = reach.Stretch,
                 Planted = state.Planted,
                 Solved = (byte)(reach.Valid ? 1 : 0)
             };
+        }
+
+        static Float3 Lever(Quaternion foot, in FootShape shape, Float3 normal, in LegParams p)
+        {
+            foot = LegMath.Unit(foot);
+            return Fulcrum.Ankle(Float3.Zero, normal, Quaternion.Rotate(foot, shape.Heel), Quaternion.Rotate(foot, shape.Ball), p.TurnPivot, p.HeelRoll, p.BallRoll, p.RollBand);
+        }
+
+        static Pose OnContact(in Pose ankle, in FootShape shape, Float3 normal, in LegParams p) =>
+            new Pose { Position = ankle.Position - Lever(ankle.Rotation, shape, normal, p), Rotation = ankle.Rotation, Scale = ankle.Scale };
+
+        static Pose OnAnkle(in Pose contact, in FootShape shape, Float3 normal, in LegParams p) =>
+            new Pose { Position = contact.Position + Lever(contact.Rotation, shape, normal, p), Rotation = contact.Rotation, Scale = contact.Scale };
+
+        static PoseHistory OnContact(in PoseHistory history, in FootShape shape, Float3 normal, in LegParams p)
+        {
+            var contact = history;
+            contact.Current = OnContact(history.Current, shape, normal, p);
+            contact.Previous = OnContact(history.Previous, shape, normal, p);
+            return contact;
         }
 
         static bool Settled(in PoseTransition blend, float elapsed) =>
