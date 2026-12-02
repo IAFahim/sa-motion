@@ -17,7 +17,6 @@ namespace SA.Reactions.Tests
         const float StepMidMargin = 0.3f;
         const float AnchorMillimetres = 2f;
         const float PlantedMillimetresPerSecond = 20f;
-        const float UphillShownMillimetresPerSecond = 150f;
 
         static readonly float TiltSlope = (float)Math.Tan(7.72 * Math.PI / 180.0);
         static readonly FootShape Shape = new FootShape
@@ -38,6 +37,8 @@ namespace SA.Reactions.Tests
             public int SteadySamples;
             public float MaxStepMidGap;
             public int StepMidSamples;
+            public float MaxFootTurn;
+            public float MaxClipTurn;
         }
 
         static float GroundHeight(int ground, float z)
@@ -101,6 +102,8 @@ namespace SA.Reactions.Tests
             var age = new int[2];
             var lastContact = new Float3[2];
             var lastPin = new Float3[2];
+            var lastFoot = new MotionQuaternion[2];
+            var lastClip = new MotionQuaternion[2];
             for (var loop = 0; loop < loops; loop++)
             {
                 for (var f = 0; f < frames; f++)
@@ -145,6 +148,10 @@ namespace SA.Reactions.Tests
                         var pinMoved = states[leg].Anchor - lastPin[leg];
                         var pinSpeed = (float)Math.Sqrt(Float3.Dot(pinMoved, pinMoved)) / dt;
                         lastPin[leg] = states[leg].Anchor;
+                        var footTurn = AngleDegrees(poses[leg].Foot, lastFoot[leg]);
+                        var clipTurn = AngleDegrees(inputs[leg].Foot, lastClip[leg]);
+                        lastFoot[leg] = poses[leg].Foot;
+                        lastClip[leg] = inputs[leg].Foot;
                         if (loop == 0)
                         {
                             previous[leg] = states[leg].Planted;
@@ -152,6 +159,8 @@ namespace SA.Reactions.Tests
                             continue;
                         }
                         result.TotalFrames++;
+                        if (footTurn > result.MaxFootTurn) result.MaxFootTurn = footTurn;
+                        if (clipTurn > result.MaxClipTurn) result.MaxClipTurn = clipTurn;
                         if (states[leg].Planted == 1) result.PlantedFrames++;
                         if (states[leg].Planted == 1 && previous[leg] == 1) result.PlantedContactSpeeds.Add(contactSpeed);
                         if (states[leg].Planted == 1 && previous[leg] == 1) result.PlantedPinSpeeds.Add(pinSpeed);
@@ -288,7 +297,9 @@ namespace SA.Reactions.Tests
                 Assert.LessOrEqual(result.MaxStepMidGap * 1000f, AnchorMillimetres);
             }
             Assert.Less(Median(result.PlantedPinSpeeds) * 1000f, PlantedMillimetresPerSecond);
-            Assert.Less(Median(result.PlantedContactSpeeds) * 1000f, ground == Tilt ? UphillShownMillimetresPerSecond : PlantedMillimetresPerSecond);
+            Assert.Less(Median(result.PlantedContactSpeeds) * 1000f, PlantedMillimetresPerSecond);
+            Assert.Greater(result.MaxClipTurn, 0f);
+            Assert.LessOrEqual(result.MaxFootTurn, result.MaxClipTurn);
         }
 
         static float Median(System.Collections.Generic.List<float> values)

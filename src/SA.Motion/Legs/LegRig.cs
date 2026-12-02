@@ -9,6 +9,9 @@ namespace SA.Motion.Legs
     public static class LegRig
     {
         const float ElapsedCap = 1e6f;
+        const float ToeOffPitch = 1.3f;
+        const float ReachTolerance = 2e-3f;
+        const float RollRamp = 4f;
 
         public static Float3 Step(
             in LegParams parameters,
@@ -36,8 +39,9 @@ namespace SA.Motion.Legs
             var count = Math.Min(Math.Min(states.Length, inputs.Length), Math.Min(shapes.Length, poses.Length));
             var slopeLimit = Planting.SlopeLimit(p.MaxWalkableSlope);
             var demand = float.PositiveInfinity;
+            var settled = upAxis * rig.Pelvis.Value;
             for (var i = 0; i < count; i++)
-                demand = Scalar.Min(demand, Plan(p, ref states[i], inputs[i], shapes[i], level, upAxis, slopeLimit, dt, ref poses[i]));
+                demand = Scalar.Min(demand, Plan(p, ref states[i], inputs[i], shapes[i], level, upAxis, settled, ahead, slopeLimit, dt, ref poses[i]));
             var goal = float.IsPositiveInfinity(demand) ? 0f : Clamp(demand, -p.PelvisDrop, p.PelvisRaise) * p.PelvisWeight * p.Weight;
             rig.Pelvis = CriticalSpring.Step(rig.Pelvis, goal, p.PelvisHalfLife, dt);
             var shift = upAxis * rig.Pelvis.Value;
@@ -47,7 +51,7 @@ namespace SA.Motion.Legs
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static float Plan(in LegParams p, ref LegState state, in LegInput input, in FootShape shape, Float3 floor, Float3 up, float slopeLimit, float dt, ref LegPose pose)
+        static float Plan(in LegParams p, ref LegState state, in LegInput input, in FootShape shape, Float3 floor, Float3 up, Float3 settled, Float3 ahead, float slopeLimit, float dt, ref LegPose pose)
         {
             if (!Valid(input, shape))
             {
@@ -76,7 +80,7 @@ namespace SA.Motion.Legs
             var drift = wasPlanted ? LegMath.Length(slack) : 0f;
             var speed = state.HasPrevious != 0 && dt > 0f ? LegMath.Length(Flat((contact - state.PreviousContact) / dt - input.GroundVelocity, normal)) : 0f;
             var footing = wasPlanted && ground ? Float3.Dot(state.Anchor - input.Ground.Point, normal) : 0f;
-            var plant = Planting.Decide(wasPlanted, ground, height, rise, speed, drift, footing, input.ContactAuthored, input.Contact, p);
+            var plant = Planting.Decide(wasPlanted, ground, height, rise, speed, drift, footing, input.ContactAuthored, input.Contact, p) && (wasPlanted || state.ToeOff == 0 || Settled(state.Blend, state.BlendElapsed));
             var aligned = plant ? Fulcrum.Tilted(foot, up, wasPlanted ? state.AnchorNormal : normal, p.SlopeAlign, p.MaxSlopeAlign) : foot;
             var tilted = plant && !Same(aligned, foot);
             var plantedHeel = tilted ? Quaternion.Rotate(aligned, shape.Heel) : heelArm;
@@ -98,6 +102,7 @@ namespace SA.Motion.Legs
                 state.Anchor = state.Anchor + slack * ((drift - p.PinRadius) / drift);
             state.Changed = (byte)(plant != wasPlanted ? 1 : 0);
             state.Planted = (byte)(plant ? 1 : 0);
+            state.ToeOff = (byte)(plant ? 0 : state.ToeOff);
             state.HasPrevious = 1;
             state.PreviousClearance = Scalar.IsFinite(clearance) ? clearance : 0f;
             state.PreviousContact = contact;
@@ -110,6 +115,16 @@ namespace SA.Motion.Legs
             }
             pose.Foot = aligned;
             pose.Ankle = Fulcrum.Ankle(state.Anchor, state.AnchorNormal, plantedHeel, plantedBall, p.TurnPivot, p.HeelRoll, p.BallRoll, p.RollBand);
+            if (wasPlanted && input.ContactAuthored == 0 && !Holds(new Pose { Position = pose.Ankle, Rotation = aligned, Scale = Float3.One }, shape, state.AnchorNormal, input.Hip + settled, input.Knee + settled, input.Ankle + settled, ahead, p))
+            {
+                state.Changed = 1;
+                state.Planted = 0;
+                state.ToeOff = 1;
+                pose.Planted = 0;
+                pose.Foot = foot;
+                pose.Ankle = input.Ankle;
+                return ground && height <= p.ReleaseHeight ? state.Terrain.Value : float.PositiveInfinity;
+            }
             return Float3.Dot(pose.Ankle - input.Ankle, up);
         }
 
@@ -128,6 +143,8 @@ namespace SA.Motion.Legs
                 Rotation = pose.Foot,
                 Scale = Float3.One
             };
+            if (planted)
+                target = OntoBall(target, shape, state.AnchorNormal, hip, knee, ankle, ahead, false, p);
             if (state.Output.Count == 0)
             {
                 state.Blend = default;
@@ -161,6 +178,62 @@ namespace SA.Motion.Legs
                 Planted = state.Planted,
                 Solved = (byte)(reach.Valid ? 1 : 0)
             };
+        }
+
+        static bool Holds(in Pose target, in FootShape shape, Float3 normal, Float3 hip, Float3 knee, Float3 ankle, Float3 ahead, in LegParams p)
+        {
+            if (Float3.Dot(hip - target.Position - Quaternion.Rotate(LegMath.Unit(target.Rotation), shape.Ball), ahead) <= 0f)
+                return true;
+            var radius = Radius(hip, knee, ankle, p);
+            var toTarget = OntoBall(target, shape, normal, hip, knee, ankle, ahead, true, p).Position - hip;
+            return !Scalar.IsFinite(radius) || Float3.Dot(toTarget, toTarget) <= radius * radius * (1f + ReachTolerance);
+        }
+
+        static float Radius(Float3 hip, Float3 knee, Float3 ankle, in LegParams p)
+        {
+            var length = LegMath.Length(knee - hip) + LegMath.Length(ankle - knee);
+            return Clamp(LegMath.Length(ankle - hip), length * (1f - Unit(p.Softness)), length);
+        }
+
+        static Pose OntoBall(in Pose target, in FootShape shape, Float3 normal, Float3 hip, Float3 knee, Float3 ankle, Float3 ahead, bool whole, in LegParams p)
+        {
+            var radius = Radius(hip, knee, ankle, p);
+            var toTarget = target.Position - hip;
+            if (!Scalar.IsFinite(radius) || radius <= Scalar.MagnitudeEpsilon || Float3.Dot(toTarget, toTarget) <= radius * radius)
+                return target;
+            var foot = LegMath.Unit(target.Rotation);
+            var ballArm = Quaternion.Rotate(foot, shape.Ball);
+            var sole = ballArm - Quaternion.Rotate(foot, shape.Heel);
+            var soleLength = LegMath.Length(sole);
+            var axis = Quaternion.Rotate(foot, Float3.Cross(shape.Heel, shape.Ball));
+            var axisLength = LegMath.Length(axis);
+            if (!(soleLength > Scalar.MagnitudeEpsilon) || !(axisLength > Scalar.MagnitudeEpsilon))
+                return target;
+            axis = axis / axisLength;
+            if (Float3.Dot(Float3.Cross(axis, sole), normal) > 0f)
+                axis = axis * -1f;
+            var ball = target.Position + ballArm;
+            var toHip = hip - ball;
+            var behind = Float3.Dot(toHip, ahead) / soleLength;
+            var gate = (whole ? (behind > 0f ? 1f : 0f) : Unit(RollRamp * behind)) * Unit(p.BallRoll);
+            if (!(gate > 0f))
+                return target;
+            var arm = ballArm * -1f;
+            var cosine = Float3.Dot(toHip, arm);
+            var sine = Float3.Dot(toHip, Float3.Cross(axis, arm));
+            var amplitude = MathF.Sqrt(cosine * cosine + sine * sine);
+            var closest = (float)Math.Atan2(sine, cosine);
+            if (!(amplitude > Scalar.MagnitudeEpsilon) || !(closest > 0f))
+                return target;
+            var needed = (Float3.Dot(toHip, toHip) + Float3.Dot(arm, arm) - radius * radius) / (2f * amplitude);
+            var roll = needed >= 1f ? closest : closest - (float)Math.Acos(Scalar.Max(-1f, needed));
+            var heelUp = -(float)Math.Asin(Clamp(Float3.Dot(sole, normal) / soleLength, -1f, 1f));
+            roll = Clamp(roll, 0f, Scalar.Max(0f, ToeOffPitch - heelUp)) * gate;
+            if (!(roll > 0f))
+                return target;
+            var turn = Quaternion.AxisAngle(axis, roll);
+            var rolled = new Pose { Position = ball + Quaternion.Rotate(turn, arm), Rotation = LegMath.Unit(Quaternion.Multiply(turn, foot)), Scale = target.Scale };
+            return rolled.Position.IsFinite && rolled.Rotation.IsValidRotation ? rolled : target;
         }
 
         static Float3 Lever(Quaternion foot, in FootShape shape, Float3 normal, in LegParams p)

@@ -49,6 +49,7 @@ namespace SA.Motion.Legs
         public byte Planted;
         public byte Changed;
         public byte HasPrevious;
+        public byte ToeOff;
         public float PreviousClearance;
         public SpringState Terrain;
         public Float3 Anchor;
