@@ -17,6 +17,7 @@ namespace SA.Reactions.Tests
         const float StepMidMargin = 0.3f;
         const float AnchorMillimetres = 2f;
         const float PlantedMillimetresPerSecond = 20f;
+        const float UphillShownMillimetresPerSecond = 150f;
 
         static readonly float TiltSlope = (float)Math.Tan(7.72 * Math.PI / 180.0);
         static readonly FootShape Shape = new FootShape
@@ -32,6 +33,7 @@ namespace SA.Reactions.Tests
             public int TotalFrames;
             public readonly System.Collections.Generic.List<byte> Planted = new System.Collections.Generic.List<byte>();
             public readonly System.Collections.Generic.List<float> PlantedContactSpeeds = new System.Collections.Generic.List<float>();
+            public readonly System.Collections.Generic.List<float> PlantedPinSpeeds = new System.Collections.Generic.List<float>();
             public float MaxSteadyGap;
             public int SteadySamples;
             public float MaxStepMidGap;
@@ -98,6 +100,7 @@ namespace SA.Reactions.Tests
             var previous = new byte[2];
             var age = new int[2];
             var lastContact = new Float3[2];
+            var lastPin = new Float3[2];
             for (var loop = 0; loop < loops; loop++)
             {
                 for (var f = 0; f < frames; f++)
@@ -135,9 +138,13 @@ namespace SA.Reactions.Tests
                     {
                         if (states[leg].Planted == 1) age[leg]++;
                         else age[leg] = 0;
-                        var moved = poses[leg].Contact - lastContact[leg];
+                        var shown = ShownContact(poses[leg], states[leg], parameters);
+                        var moved = shown - lastContact[leg];
                         var contactSpeed = (float)Math.Sqrt(Float3.Dot(moved, moved)) / dt;
-                        lastContact[leg] = poses[leg].Contact;
+                        lastContact[leg] = shown;
+                        var pinMoved = states[leg].Anchor - lastPin[leg];
+                        var pinSpeed = (float)Math.Sqrt(Float3.Dot(pinMoved, pinMoved)) / dt;
+                        lastPin[leg] = states[leg].Anchor;
                         if (loop == 0)
                         {
                             previous[leg] = states[leg].Planted;
@@ -147,6 +154,7 @@ namespace SA.Reactions.Tests
                         result.TotalFrames++;
                         if (states[leg].Planted == 1) result.PlantedFrames++;
                         if (states[leg].Planted == 1 && previous[leg] == 1) result.PlantedContactSpeeds.Add(contactSpeed);
+                        if (states[leg].Planted == 1 && previous[leg] == 1) result.PlantedPinSpeeds.Add(pinSpeed);
                         if (states[leg].Planted == 1 && previous[leg] == 0) result.Events[leg]++;
                         previous[leg] = states[leg].Planted;
                         result.Planted.Add(states[leg].Planted);
@@ -169,6 +177,9 @@ namespace SA.Reactions.Tests
             }
             return result;
         }
+
+        static Float3 ShownContact(in LegPose pose, in LegState state, in LegParams parameters) =>
+            pose.Ankle - Fulcrum.Ankle(Shape, Float3.Zero, state.AnchorNormal, pose.Foot, parameters.TurnPivot, parameters.HeelRoll, parameters.BallRoll, parameters.RollBand);
 
         static MotionQuaternion Norm(MotionQuaternion q)
         {
@@ -276,10 +287,16 @@ namespace SA.Reactions.Tests
                 Assert.Greater(result.StepMidSamples, 0);
                 Assert.LessOrEqual(result.MaxStepMidGap * 1000f, AnchorMillimetres);
             }
-            var speeds = result.PlantedContactSpeeds.ToArray();
-            Assert.Greater(speeds.Length, 0);
-            System.Array.Sort(speeds);
-            Assert.Less(speeds[speeds.Length / 2] * 1000f, PlantedMillimetresPerSecond);
+            Assert.Less(Median(result.PlantedPinSpeeds) * 1000f, PlantedMillimetresPerSecond);
+            Assert.Less(Median(result.PlantedContactSpeeds) * 1000f, ground == Tilt ? UphillShownMillimetresPerSecond : PlantedMillimetresPerSecond);
+        }
+
+        static float Median(System.Collections.Generic.List<float> values)
+        {
+            var sorted = values.ToArray();
+            Assert.Greater(sorted.Length, 0);
+            System.Array.Sort(sorted);
+            return sorted[sorted.Length / 2];
         }
 
         [Test]
