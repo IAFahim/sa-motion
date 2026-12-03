@@ -33,9 +33,9 @@ public class ContractTests
     [Fact]
     public void StartAcceleration_FollowsPolynomialWithoutOutgoingMatching()
     {
-        var decay = ScalarDecay.Create(1.2f, -4f, 1f);
-        Near(-4f, decay.Evaluate(0f).Velocity, 1e-4f);
-        Near(8f, decay.Evaluate(0f).Acceleration, 1e-2f);
+        var decay = ScalarDecay.Create(1.2f, -2f, 1f);
+        Near(-2f, decay.Evaluate(0f).Velocity, 1e-4f);
+        Near(0f, decay.Evaluate(0f).Acceleration, 1e-4f);
     }
 
     [Fact]
@@ -152,24 +152,14 @@ public class ContractTests
     }
 
     [Fact]
-    public void EpsilonSmallEffectiveDuration_ChoosesDestinationDirectly()
+    public void ExtremeHistoricalSpeed_KeepsTheBlendInsteadOfSnapping()
     {
-        var decay = ScalarDecay.Create(1f, -1e6f, 1f);
-        Assert.Equal(0f, decay.Duration);
-        Assert.Equal(0f, decay.Evaluate(0f).Value);
-        var offset = VectorOffset.Create(new Float3(1, 0, 0), new Float3(2e6f, 0, 0), Float3.Zero, 0.1f, 0.5f);
-        Assert.Equal(0f, offset.Decay.Duration);
-        Assert.Equal(Float3.Zero, offset.Apply(Float3.Zero, 0f));
-    }
-
-    [Fact]
-    public void DirectTargetFallback_SnapsWithoutContinuityPromise()
-    {
+        Assert.Equal(1f, ScalarDecay.Create(1f, -1e6f, 1f).Duration);
         var start = new Float3(1, 0, 0);
         var offset = VectorOffset.Create(start, new Float3(2e6f, 0, 0), Float3.Zero, 0.1f, 0.5f);
-        Assert.Equal(0f, offset.Decay.Duration);
-        Near(Float3.Zero, offset.Apply(Float3.Zero, 0f));
-        Assert.True((start - offset.Apply(Float3.Zero, 0f)).Length > 0.5f);
+        Assert.Equal(0.5f, offset.Decay.Duration);
+        Near(start, offset.Apply(Float3.Zero, 0f));
+        Near(-1.875f * 1f / 0.5f, offset.Decay.Evaluate(0f).Velocity, 1e-4f);
     }
 
     [Fact]
@@ -200,8 +190,8 @@ public class ContractTests
         var axis = new Float3(0, 0, 1);
         var current = Quaternion.AxisAngle(axis, 0.5f);
         var previous = Quaternion.AxisAngle(axis, 0.7f);
-        var plain = RotationOffset.Create(current, previous, Quaternion.Identity, 0.1f, 0.5f);
-        var flipped = RotationOffset.Create(current, -previous, Quaternion.Identity, 0.1f, 0.5f);
+        var plain = RotationOffset.Create(current, previous, Quaternion.Identity, 0.1f, 0.4f);
+        var flipped = RotationOffset.Create(current, -previous, Quaternion.Identity, 0.1f, 0.4f);
         Near(-2f, plain.Decay.Evaluate(0f).Velocity, 1e-3f);
         Near(-2f, flipped.Decay.Evaluate(0f).Velocity, 1e-3f);
     }

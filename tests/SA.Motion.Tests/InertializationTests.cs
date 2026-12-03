@@ -43,7 +43,7 @@ public class InertializationTests
         var decay = ScalarDecay.Create(1.2f, velocity, duration);
         var start = decay.Evaluate(0f);
         Near(1.2f, start.Value);
-        Near(Math.Min(0f, velocity), start.Velocity);
+        Near(Math.Max(Math.Min(0f, velocity), -1.875f * 1.2f / duration), start.Velocity);
         var end = decay.Evaluate(decay.Duration);
         Near(0f, end.Value, 0f);
         Near(0f, end.Velocity, 0f);
@@ -72,12 +72,40 @@ public class InertializationTests
     }
 
     [Fact]
-    public void ShortenedDurationIsCheckedBeforeAnyDivision()
+    public void ExtremeOutgoingSpeedKeepsTheBlendLengthAndStaysFinite()
     {
         var decay = ScalarDecay.Create(1f, -1e20f, 1f);
-        Assert.Equal(0f, decay.Duration);
-        Assert.Equal(0f, decay.Evaluate(0f).Value);
-        Near(0.3f, ScalarDecay.Create(1.2f, -20f, 0.5f).Duration);
+        Assert.Equal(1f, decay.Duration);
+        Near(1f, decay.Evaluate(0f).Value);
+        Near(-1.875f, decay.Evaluate(0f).Velocity);
+        Assert.True(float.IsFinite(decay.C1) && float.IsFinite(decay.C3) && float.IsFinite(decay.C4) && float.IsFinite(decay.C5));
+        Near(0.5f, ScalarDecay.Create(1.2f, -20f, 0.5f).Duration);
+    }
+
+    [Fact]
+    public void OutgoingSpeedFasterThanTheBlendItselfIsCappedSoTheBlendKeepsItsLength()
+    {
+        var swordFlipAngle = 115.4f * Scalar.Pi / 180f;
+        var swordFlipSpeed = -4680f * Scalar.Pi / 180f;
+        var blendSeconds = 0.3f;
+        var decay = ScalarDecay.Create(swordFlipAngle, swordFlipSpeed, blendSeconds);
+        Near(blendSeconds, decay.Duration);
+        var blendOwnPeakSpeed = 1.875f * swordFlipAngle / blendSeconds;
+        Near(-blendOwnPeakSpeed, decay.Evaluate(0f).Velocity, 1e-3f);
+        var previous = swordFlipAngle;
+        for (var i = 1; i <= 100; i++)
+        {
+            var sample = decay.Evaluate(blendSeconds * i / 100f);
+            Assert.InRange(Math.Abs(sample.Velocity), 0f, blendOwnPeakSpeed * (1f + 1e-4f));
+            Assert.InRange(sample.Value, -2e-4f, previous + 2e-4f);
+            previous = sample.Value;
+        }
+
+        var hipsAngle = 40.5f * Scalar.Pi / 180f;
+        var hipsSpeed = -196f * Scalar.Pi / 180f;
+        var hips = ScalarDecay.Create(hipsAngle, hipsSpeed, blendSeconds);
+        Near(blendSeconds, hips.Duration);
+        Near(hipsSpeed, hips.Evaluate(0f).Velocity, 1e-3f);
     }
 
     [Fact]

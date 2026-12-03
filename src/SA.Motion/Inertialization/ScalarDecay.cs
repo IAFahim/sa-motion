@@ -22,25 +22,24 @@ namespace SA.Motion.Inertialization
         public float C4;
         public float C5;
 
+        const float QuinticPeakSpeedPerAverageSpeed = 1.875f;
+
         public static ScalarDecay Create(float magnitude, float radialVelocity, float seconds)
         {
-            if (!Scalar.IsFinite(magnitude) || magnitude <= Scalar.MagnitudeEpsilon || !Scalar.IsFinite(seconds))
+            if (!Scalar.IsFinite(magnitude) || magnitude <= Scalar.MagnitudeEpsilon || !Scalar.IsFinite(seconds) || seconds <= Scalar.DurationEpsilon)
                 return default;
-            var velocity = Scalar.Min(Scalar.Finite(radialVelocity), 0f);
-            var duration = velocity < 0f ? Scalar.Min(seconds, -5f * magnitude / velocity) : seconds;
-            if (!Scalar.IsFinite(duration) || duration <= Scalar.DurationEpsilon)
-                return default;
+            var duration = seconds;
+            var blendOwnPeakSpeed = QuinticPeakSpeedPerAverageSpeed * magnitude / duration;
+            var velocity = Scalar.Max(Scalar.Min(Scalar.Finite(radialVelocity), 0f), -blendOwnPeakSpeed);
             var vt = velocity * duration;
-            var at2 = Scalar.Max(0f, -8f * vt - 20f * magnitude);
             var result = new ScalarDecay
             {
                 Duration = duration,
                 C0 = magnitude,
                 C1 = vt,
-                C2 = at2 * 0.5f,
-                C3 = -(3f * at2 + 12f * vt + 20f * magnitude) * 0.5f,
-                C4 = (3f * at2 + 16f * vt + 30f * magnitude) * 0.5f,
-                C5 = -(at2 + 6f * vt + 12f * magnitude) * 0.5f
+                C3 = -(12f * vt + 20f * magnitude) * 0.5f,
+                C4 = (16f * vt + 30f * magnitude) * 0.5f,
+                C5 = -(6f * vt + 12f * magnitude) * 0.5f
             };
             return Scalar.IsFinite(result.C1) && Scalar.IsFinite(result.C2) && Scalar.IsFinite(result.C3) && Scalar.IsFinite(result.C4) && Scalar.IsFinite(result.C5) ? result : default;
         }
