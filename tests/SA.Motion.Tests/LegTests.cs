@@ -311,6 +311,42 @@ public class LegTests
     }
 
     [Fact]
+    public void AFreeFootCrossingARockEdgeLowersSmoothlyInsteadOfJumping()
+    {
+        var rig = new Rig(1) { Params = LegParams.Gentle };
+        var foot = new Float3(0f, 0.25f, 0f);
+        for (var frame = 0; frame < 90; frame++)
+            rig.Step(Leg(foot, Quaternion.Identity, Ground(0.1f)));
+        var start = rig.Poses[0].Ankle.Y;
+        var previous = start;
+        var largest = 0f;
+        for (var frame = 0; frame < 90; frame++)
+        {
+            rig.Step(Leg(foot, Quaternion.Identity, Ground()));
+            largest = Math.Max(largest, Math.Abs(rig.Poses[0].Ankle.Y - previous));
+            previous = rig.Poses[0].Ankle.Y;
+        }
+        Assert.Equal(0, rig.Poses[0].Planted);
+        Assert.InRange(previous, 0.34f - 1e-3f, 0.34f + 1e-3f);
+        Assert.True(start - previous > 0.03f, "the foot was lifted over the rock");
+        Assert.True(largest < 0.25f * (start - previous), "largest one-frame move " + largest + " of a " + (start - previous) + " drop");
+    }
+
+    [Fact]
+    public void FreeLegHighAboveTheGroundKeepsItsAnimatedShapeWhenThePelvisLowers()
+    {
+        var rig = new Rig(2) { Params = LegParams.Gentle };
+        for (var frame = 0; frame < 90; frame++)
+            rig.Step(Leg(new Float3(-0.12f, 0f, 0f), Quaternion.Identity, Ground(-0.05f)), Leg(new Float3(0.12f, 0.6f, 0f), Quaternion.Identity, Ground()));
+        Assert.Equal(1, rig.States[0].Planted);
+        Assert.Equal(0, rig.States[1].Planted);
+        Assert.InRange(rig.Pelvis.Value, -0.051f, -0.049f);
+        Assert.InRange(rig.Poses[1].Ankle.Y, 0.69f - 0.05f - 1e-3f, 0.69f - 0.05f + 1e-3f);
+        Assert.InRange(Math.Abs(rig.Poses[1].Upper.W), 1f - 1e-6f, 1f);
+        Assert.InRange(Math.Abs(rig.Poses[1].Lower.W), 1f - 1e-6f, 1f);
+    }
+
+    [Fact]
     public void FreeFootKeepsItsClearanceAboveRaisedGround()
     {
         var rig = new Rig(1);
@@ -318,6 +354,34 @@ public class LegTests
             rig.Step(Leg(new Float3(0f, 0.2f, 0f), Quaternion.Identity, Ground(0.1f)));
         Assert.Equal(0, rig.Poses[0].Planted);
         Assert.InRange(rig.Poses[0].Ankle.Y, 0.39f - 2e-3f, 0.39f + 2e-3f);
+    }
+
+    static float SettledLift(LegParams parameters, float footHeight, float groundHeight)
+    {
+        var rig = new Rig(1) { Params = parameters };
+        for (var frame = 0; frame < 90; frame++)
+            rig.Step(Leg(new Float3(0f, footHeight, 0f), Quaternion.Identity, Ground(groundHeight)));
+        Assert.Equal(0, rig.Poses[0].Planted);
+        return rig.Poses[0].Ankle.Y - (0.09f + footHeight);
+    }
+
+    [Fact]
+    public void FreeFootFollowsRaisedGroundOnlyNearItAndKeepsItsAnimatedHeightHighAbove()
+    {
+        var gentle = LegParams.Gentle;
+        Assert.InRange(SettledLift(gentle, 0.15f, 0.1f), 0.1f - 2e-3f, 0.1f + 2e-3f);
+        Assert.InRange(SettledLift(gentle, 0.6f, 0.1f), -2e-3f, 2e-3f);
+        var previousLift = SettledLift(gentle, 0.12f, 0.1f);
+        var previousDrawn = 0.12f + previousLift;
+        for (var step = 13; step <= 60; step++)
+        {
+            var height = step * 0.01f;
+            var lift = SettledLift(gentle, height, 0.1f);
+            Assert.True(lift <= previousLift + 1e-4f, "the lift never grows as the foot rises, at " + height);
+            Assert.True(height + lift > previousDrawn, "the drawn foot keeps rising with the animated foot, at " + height);
+            previousLift = lift;
+            previousDrawn = height + lift;
+        }
     }
 
     [Fact]

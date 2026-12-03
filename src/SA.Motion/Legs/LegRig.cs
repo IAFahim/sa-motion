@@ -68,8 +68,11 @@ namespace SA.Motion.Legs
             var normal = ground ? Unit(input.Ground.Normal, up) : up;
             var step = ground ? Clamp(Float3.Dot(input.Ground.Point - floor, up), -p.MaxStepHeight, p.MaxStepHeight) * p.TerrainFollow : 0f;
             state.Terrain = CriticalSpring.Step(state.Terrain, step, p.TerrainHalfLife, dt);
-            var lift = up * state.Terrain.Value;
             var clearance = Scalar.Min(Float3.Dot(heel - floor, up), Float3.Dot(ball - floor, up));
+            var near = NearGround(clearance - state.Terrain.Value, p.MaxStepHeight);
+            var follow = state.Terrain.Value * near;
+            state.Airborne = 1f - near;
+            var lift = up * follow;
             var height = ground
                 ? Scalar.Min(Float3.Dot(heel + lift - input.Ground.Point, normal), Float3.Dot(ball + lift - input.Ground.Point, normal))
                 : float.PositiveInfinity;
@@ -110,8 +113,8 @@ namespace SA.Motion.Legs
             if (!plant)
             {
                 pose.Foot = foot;
-                pose.Ankle = input.Ankle;
-                return ground && height <= p.ReleaseHeight ? state.Terrain.Value : float.PositiveInfinity;
+                pose.Ankle = input.Ankle + lift;
+                return ground && height <= p.ReleaseHeight ? follow : float.PositiveInfinity;
             }
             pose.Foot = aligned;
             pose.Ankle = Fulcrum.Ankle(state.Anchor, state.AnchorNormal, plantedHeel, plantedBall, p.TurnPivot, p.HeelRoll, p.BallRoll, p.RollBand);
@@ -122,8 +125,8 @@ namespace SA.Motion.Legs
                 state.ToeOff = 1;
                 pose.Planted = 0;
                 pose.Foot = foot;
-                pose.Ankle = input.Ankle;
-                return ground && height <= p.ReleaseHeight ? state.Terrain.Value : float.PositiveInfinity;
+                pose.Ankle = input.Ankle + lift;
+                return ground && height <= p.ReleaseHeight ? follow : float.PositiveInfinity;
             }
             return Float3.Dot(pose.Ankle - input.Ankle, up);
         }
@@ -139,12 +142,14 @@ namespace SA.Motion.Legs
             var planted = state.Planted != 0;
             var target = new Pose
             {
-                Position = planted ? pose.Ankle : input.Ankle + up * state.Terrain.Value,
+                Position = pose.Ankle,
                 Rotation = pose.Foot,
                 Scale = Float3.One
             };
             if (planted)
                 target = OntoBall(target, shape, state.AnchorNormal, hip, knee, ankle, ahead, false, p);
+            else
+                target.Position = target.Position + shift * state.Airborne;
             if (state.Output.Count == 0)
             {
                 state.Blend = default;
@@ -178,6 +183,17 @@ namespace SA.Motion.Legs
                 Planted = state.Planted,
                 Solved = (byte)(reach.Valid ? 1 : 0)
             };
+        }
+
+        static float NearGround(float above, float stepHeight)
+        {
+            if (!(above > stepHeight))
+                return 1f;
+            var band = 2f * stepHeight;
+            if (!(band > Scalar.MagnitudeEpsilon) || !(above < stepHeight + band))
+                return 0f;
+            var t = (above - stepHeight) / band;
+            return 1f - t * t * (3f - 2f * t);
         }
 
         static bool Holds(in Pose target, in FootShape shape, Float3 normal, Float3 hip, Float3 knee, Float3 ankle, Float3 ahead, in LegParams p)

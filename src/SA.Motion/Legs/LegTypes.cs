@@ -51,6 +51,7 @@ namespace SA.Motion.Legs
         public byte HasPrevious;
         public byte ToeOff;
         public float PreviousClearance;
+        public float Airborne;
         public SpringState Terrain;
         public Float3 Anchor;
         public Float3 AnchorNormal;
