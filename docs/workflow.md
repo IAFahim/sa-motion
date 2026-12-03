@@ -3,7 +3,7 @@
 ## Goals, in priority order
 
 1. **A clean workflow first.** Content is authored and baked (the game is made with timeline baking through `tl`). At runtime you name a clip and it plays. There is no state machine and no Mecanim.
-2. **No blending between clips.** A switch is a cut, and inertialization removes the pop (the Gears of War technique). Only one clip is sampled per character, which is also the cheapest possible evaluation.
+2. **No blending between clips.** A switch is a cut, and inertialization removes the pop (the Gears of War technique). Only one clip is sampled per character, which is also the cheapest possible evaluation. Linear, Planar and Directional motions also have an opt-in **Blend** checkbox for designers who want Unity blend-tree behaviour: the nearby clips are sampled together by weight (2 for Linear, up to 3 for Directional), which costs one sample per contributing clip.
 3. **Leave Unity cleanly.** Logic lives in portable .NET (`src/`, net10.0 first, netstandard2.1 as backup). Unity packages only convert, schedule and call. Moving to another engine means rewriting the adapters, not the logic.
 4. **Modular.** Every motion and every feature is one enableable component with all its configuration inside, one authoring component, and one baker. Add only what a character needs, and delete what it does not.
 5. **Very high performance.** Data-oriented, allocation-free, Burst in Unity today and the CoreCLR JIT tomorrow, with every cost measured.
@@ -26,9 +26,9 @@
 | Component | Plays | You write at runtime |
 |---|---|---|
 | Single Motion Authoring | one clip | `SingleMotion.Clip`, or `Time` when **Time Driven** is on |
-| Linear Motion Authoring | the clip whose threshold is nearest a value (1D, for example speed) | `LinearMotion.Value` |
-| Planar Motion Authoring | the clip whose point is nearest a 2D value | `PlanarMotion.Value` |
-| Directional Motion Authoring | one of eight heading clips, or idle (8-way strafing) | `DirectionalMotion.Velocity` (local, x right, y forward) |
+| Linear Motion Authoring | the clip whose threshold is nearest a value (1D, for example speed); with **Blend**, the two around it by weight, like a 1D blend tree | `LinearMotion.Value` |
+| Planar Motion Authoring | the clip whose point is nearest a 2D value; with **Blend**, the nearby points with 2D Freeform Cartesian weights | `PlanarMotion.Value` |
+| Directional Motion Authoring | one of eight heading clips, or idle (8-way strafing); with **Blend**, the two headings around the velocity and the idle by speed, like a 2D Simple Directional tree with 8, 4 or 2 headings | `DirectionalMotion.Velocity` (local, x right, y forward) |
 
    Any Humanoid clip plays on any Humanoid character: Unity's own retargeting runs when the clip is baked, so a clip from another pack or another skeleton just works. A clip that cannot move the character (a Generic clip on a Humanoid, a Humanoid clip on a Generic rig, or one whose bones are named differently) is called out on Rig Authoring above **Resolved animations** and in the bake log, instead of silently freezing the pose.
 3. Tick **Inertialize** on Rig Authoring so switches are smooth. Without it a switch falls back to a cross-fade of `Transition Seconds`.
