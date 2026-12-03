@@ -108,6 +108,36 @@ namespace SA.Reactions.Tests
 
         LegIKFoot Leg => manager.GetBuffer<LegIKFoot>(rig)[0];
 
+        void AnimateAndCapture(float3 rigPosition)
+        {
+            var history = manager.GetBuffer<BoneTransition>(rig);
+            var rest = new[] { UpperRest, LowerRest, FootRest };
+            for (var b = 0; b < history.Length; b++)
+            {
+                var item = history[b];
+                Inertial.Observe(ref item, new BonePose { Position = rest[b], Rotation = quaternion.identity, Scale = 1f }, 1f / 60f);
+                history[b] = item;
+            }
+            Animate(rigPosition, 0f);
+        }
+
+        [Test]
+        public void TheInertialHistoryKeepsTheAnimatedPoseSoASwitchDoesNotApplyTheCorrectionTwice()
+        {
+            var history = manager.AddBuffer<BoneTransition>(rig);
+            for (var b = 0; b < 3; b++)
+                history.Add(default);
+            for (var i = 0; i < 8; i++)
+                AnimateAndCapture(float3.zero);
+            for (var i = 1; i <= 8; i++)
+                AnimateAndCapture(new float3(0.015f * i, 0, 0));
+            Assert.AreEqual(1, Leg.State.Planted);
+            Assert.Greater(math.angle(quaternion.identity, manager.GetComponentData<LocalTransform>(upper).Rotation), 0.01f, "the solver turned the thigh");
+            var thigh = manager.GetBuffer<BoneTransition>(rig)[0].History;
+            Assert.AreEqual(0f, math.angle(quaternion.identity, Conversions.ToUnity(thigh.Current.Rotation)), 1e-4f, "the inertial history holds the animated thigh, not the solved one");
+            Assert.AreEqual(0f, math.angle(quaternion.identity, Conversions.ToUnity(thigh.Previous.Rotation)), 1e-4f);
+        }
+
         [Test]
         public void PlantedFootStaysInTheWorldWhileTheBodyDriftsAndFollowsItsSupport()
         {

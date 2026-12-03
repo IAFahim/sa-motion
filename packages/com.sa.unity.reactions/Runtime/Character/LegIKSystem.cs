@@ -36,8 +36,7 @@ namespace SA.Reactions
                 Fixed = SystemAPI.GetComponentLookup<LocalToWorld>(true),
                 Ragdolls = SystemAPI.GetComponentLookup<Ragdoll>(true),
                 Clips = SystemAPI.GetBufferLookup<ClipAsset>(true),
-                States = SystemAPI.GetBufferLookup<ClipState>(true),
-                Transitions = SystemAPI.GetBufferLookup<BoneTransition>()
+                States = SystemAPI.GetBufferLookup<ClipState>(true)
             }.ScheduleParallel(state.Dependency);
         }
 
@@ -57,7 +56,7 @@ namespace SA.Reactions
         }
 
         [BurstCompile]
-        [WithAll(typeof(CpuEngine))]
+        [WithAll(typeof(CpuEngine), typeof(BoneEntity))]
         partial struct SolveJob : IJobEntity
         {
             [ReadOnly] public PhysicsWorld World;
@@ -70,9 +69,8 @@ namespace SA.Reactions
             [ReadOnly] public ComponentLookup<Ragdoll> Ragdolls;
             [ReadOnly] public BufferLookup<ClipAsset> Clips;
             [ReadOnly] public BufferLookup<ClipState> States;
-            [NativeDisableParallelForRestriction] public BufferLookup<BoneTransition> Transitions;
 
-            void Execute(Entity entity, ref LegIK ik, in DynamicBuffer<BoneEntity> bones, ref DynamicBuffer<LegIKFoot> feet)
+            void Execute(Entity entity, ref LegIK ik, ref DynamicBuffer<LegIKFoot> feet)
             {
                 var resumed = ik.LastFrame + 1u != Frame;
                 ik.LastFrame = Frame;
@@ -197,20 +195,6 @@ namespace SA.Reactions
                     SetRotation(foot.Upper, Conversions.ToUnity(pose.Upper));
                     SetRotation(foot.Lower, Conversions.ToUnity(pose.Lower));
                     SetRotation(foot.Foot, Conversions.ToUnity(pose.Foot));
-                }
-                if (Transitions.HasBuffer(entity))
-                {
-                    var history = Transitions[entity];
-                    for (var b = 0; b < math.min(history.Length, bones.Length); b++)
-                    {
-                        if (!Transforms.HasComponent(bones[b].Value))
-                            continue;
-                        var local = Transforms[bones[b].Value];
-                        var item = history[b];
-                        item.History.Current.Rotation = Conversions.ToMotion(local.Rotation);
-                        item.History.Current.Position = Conversions.ToMotion(local.Position);
-                        history[b] = item;
-                    }
                 }
             }
 
