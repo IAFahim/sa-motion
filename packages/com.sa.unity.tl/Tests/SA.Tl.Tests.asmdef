@@ -1,0 +1,29 @@
+{
+    "name": "SA.Tl.Tests",
+    "rootNamespace": "SA.Tl.Tests",
+    "references": [
+        "SA.Tl",
+        "SA.Tl.Editor",
+        "SA.Runtime",
+        "SA.Motion.Unity",
+        "Tl.Core",
+        "Tl.Unity",
+        "Unity.Collections",
+        "Unity.Entities",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll",
+        "SA.Motion.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ]
+}
