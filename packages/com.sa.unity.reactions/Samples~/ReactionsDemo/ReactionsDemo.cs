@@ -81,7 +81,7 @@ public class ReactionsDemo : MonoBehaviour
     void DisableSystems(World world)
     {
         foreach (var name in DisabledSystems)
-            foreach (var assembly in System.AppDomain.CurrentDomain.GetAssemblies())
+            foreach (var assembly in UnityEngine.Assemblies.CurrentAssemblies.GetLoadedAssemblies())
             {
                 var type = assembly.GetType(name);
                 if (type == null)

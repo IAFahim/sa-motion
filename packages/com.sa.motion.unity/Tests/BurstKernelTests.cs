@@ -126,7 +126,7 @@ namespace SA.Motion.Unity.Tests
             Near(golden.Scale[1], actual.Pose.Scale.Y);
             Near(golden.Scale[2], actual.Pose.Scale.Z);
             var hash = System.Security.Cryptography.SHA256.Create();
-            var actualHash = BitConverter.ToString(hash.ComputeHash(System.IO.File.ReadAllBytes(typeof(ScalarDecay).Assembly.Location))).Replace("-", "").ToLowerInvariant();
+            var actualHash = BitConverter.ToString(hash.ComputeHash(System.IO.File.ReadAllBytes(typeof(ScalarDecay).Assembly.GetLoadedAssemblyPath()))).Replace("-", "").ToLowerInvariant();
             Assert.AreEqual(golden.Sha256, actualHash);
             Assert.AreEqual(40, UnsafeUtility.SizeOf<Pose>());
             Assert.AreEqual(28, UnsafeUtility.SizeOf<ScalarDecay>());
