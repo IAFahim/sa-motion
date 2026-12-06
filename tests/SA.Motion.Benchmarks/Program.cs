@@ -10,6 +10,12 @@ const string LibraryBuild = "netstandard2.1";
 const string LibraryBuild = "net10.0";
 #endif
 
+if (args.Length == 1 && args[0] == "codec")
+{
+    CodecBenchmarks.Run();
+    return;
+}
+
 const int Characters = 10_000;
 const int LegsPerCharacter = 2;
 const int SettleRounds = 10;

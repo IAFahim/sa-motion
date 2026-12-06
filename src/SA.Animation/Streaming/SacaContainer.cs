@@ -107,16 +107,40 @@ namespace SA.Animation
 
     public static class AnimationCrc32
     {
+        static readonly uint[] Table = BuildTable();
+
         public static uint Of(ReadOnlySpan<byte> bytes)
         {
             var crc = uint.MaxValue;
-            for (var i = 0; i < bytes.Length; i++)
+            var index = 0;
+            var table = Table;
+            for (; index <= bytes.Length - 4; index += 4)
             {
-                crc ^= bytes[i];
+                var word = crc ^ BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(index));
+                crc = table[768 + (byte)word] ^ table[512 + (byte)(word >> 8)] ^
+                    table[256 + (byte)(word >> 16)] ^ table[(byte)(word >> 24)];
+            }
+            for (; index < bytes.Length; index++)
+                crc = table[(byte)(crc ^ bytes[index])] ^ (crc >> 8);
+            return ~crc;
+        }
+
+        static uint[] BuildTable()
+        {
+            var table = new uint[1024];
+            for (var i = 0; i < 256; i++)
+            {
+                var crc = (uint)i;
                 for (var bit = 0; bit < 8; bit++)
                     crc = (crc >> 1) ^ (0xedb88320u & (uint)-(int)(crc & 1));
+                table[i] = crc;
             }
-            return ~crc;
+            for (var i = 256; i < table.Length; i++)
+            {
+                var previous = table[i - 256];
+                table[i] = table[(byte)previous] ^ (previous >> 8);
+            }
+            return table;
         }
     }
 }

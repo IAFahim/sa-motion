@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/SA.Motion/SA.Motion.csproj" />
+    <ProjectReference Include="../../src/SA.Animation.Content/SA.Animation.Content.csproj" />
   </ItemGroup>
 </Project>

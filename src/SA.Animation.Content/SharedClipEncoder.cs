@@ -50,10 +50,13 @@ namespace SA.Animation.Content
             var models = new RigidPose[bones * 2];
             if (parents[0] != -1 || RigidMath.Model(parents, familyReference, models) != AnimationError.None || !SharedClipReader.RootIdentity(new RigidPose(familyReference[0].Position, familyReference[0].Rotation)))
                 return AnimationError.InvalidTable;
+            var repeatedLocals = sampleCount > 1 && MemoryMarshal.AsBytes(samples.Slice(bones)).SequenceEqual(
+                MemoryMarshal.AsBytes(samples.Slice(0, samples.Length - bones)));
             for (var frame = 0; frame < sampleCount; frame++)
             {
                 if (!SharedClipReader.ValidRoot(root[frame], rootPolicy) || (frame == 0 && !SharedClipReader.RootIdentity(root[frame])))
                     return AnimationError.InvalidFrame;
+                if (repeatedLocals && frame != 0) continue;
                 for (var bone = 0; bone < bones; bone++)
                 {
                     var pose = samples[frame * bones + bone];
@@ -70,10 +73,12 @@ namespace SA.Animation.Content
             for (var i = 0; i < markers.Length; i++)
                 if (markers[i].Bone < 0 || markers[i].Bone >= bones || !markers[i].Offset.IsFinite)
                     return AnimationError.InvalidFrame;
-            var tracks = Describe(samples, familyReference, sampleCount);
+            var tracks = Describe(samples, familyReference, repeatedLocals ? 1 : sampleCount);
             var trackBytes = new byte[tracks.Length * 32];
             var defaults = 0;
             var constants = 0;
+            var dynamicPositions = 0;
+            var dynamicRotations = 0;
             for (var i = 0; i < tracks.Length; i++)
             {
                 var data = trackBytes.AsSpan(i * 32, 32);
@@ -83,9 +88,19 @@ namespace SA.Animation.Content
                 ContentWire.Rotation(data.Slice(4), tracks[i].Constant);
                 if (tracks[i].Storage == TrackStorage.Default) defaults++;
                 if (tracks[i].Storage == TrackStorage.Constant) constants++;
+                if (tracks[i].Storage == TrackStorage.Dynamic)
+                {
+                    if (tracks[i].Channel == TrackChannel.Position) dynamicPositions++;
+                    else dynamicRotations++;
+                }
             }
             var index = new byte[segmentCount * 32];
-            using var allData = new MemoryStream();
+            var rawLayout = SegmentLayout(dynamicPositions, dynamicRotations, false);
+            var layout = SegmentLayout(dynamicPositions, dynamicRotations, packed);
+            var storedFrames = sampleCount + segmentCount - 1;
+            using var allData = new MemoryStream(segmentCount * layout.Header + storedFrames * layout.Stride);
+            var maxFrames = Math.Min(17, sampleCount);
+            var segmentBuffer = new byte[Math.Max(layout.Header + maxFrames * layout.Stride, rawLayout.Header + maxFrames * rawLayout.Stride)];
             var rawPose = new Pose[bones];
             var decodedPose = new Pose[bones];
             var blocks = new TrackBlock[tracks.Length];
@@ -95,24 +110,30 @@ namespace SA.Animation.Content
             {
                 var first = segment * 16;
                 var frames = Math.Min(17, sampleCount - first);
-                var payload = Segment(samples, bones, first, frames, tracks, packed);
-                var error = Validate(payload, packed, tracks, parents, familyReference, samples, first, frames, markers, limits, models, rawPose, decodedPose, blocks, out var measured);
-                if (error != AnimationError.None && packed)
+                var payload = segmentBuffer.AsSpan(0, layout.Header + frames * layout.Stride);
+                if (segment == 0 || !repeatedLocals)
                 {
-                    fallbacks++;
-                    payload = Segment(samples, bones, first, frames, tracks, false);
-                    error = Validate(payload, false, tracks, parents, familyReference, samples, first, frames, markers, limits, models, rawPose, decodedPose, blocks, out measured);
+                    var validationFrames = repeatedLocals ? Math.Min(frames, 2) : frames;
+                    WriteSegment(samples, bones, first, frames, tracks, packed, payload);
+                    var error = Validate(payload, packed, tracks, parents, familyReference, samples, first, validationFrames, markers, limits, models, rawPose, decodedPose, blocks, out var measured);
+                    if (error != AnimationError.None && packed)
+                    {
+                        fallbacks++;
+                        payload = segmentBuffer.AsSpan(0, rawLayout.Header + frames * rawLayout.Stride);
+                        WriteSegment(samples, bones, first, frames, tracks, false, payload);
+                        error = Validate(payload, false, tracks, parents, familyReference, samples, first, validationFrames, markers, limits, models, rawPose, decodedPose, blocks, out measured);
+                    }
+                    if (error != AnimationError.None)
+                        return error;
+                    worst = worst.Include(measured);
                 }
-                if (error != AnimationError.None)
-                    return error;
-                worst = worst.Include(measured);
                 var entry = index.AsSpan(segment * 32, 32);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)first);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(4), (uint)frames);
                 BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(8), (ulong)allData.Length);
                 BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(16), (ulong)payload.Length);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(24), AnimationCrc32.Of(payload));
-                allData.Write(payload, 0, payload.Length);
+                allData.Write(payload);
             }
             var meta = new byte[64];
             BinaryPrimitives.WriteUInt32LittleEndian(meta, (uint)bones);
@@ -135,7 +156,7 @@ namespace SA.Animation.Content
                 new ChunkPayload(SacaContainer.Meta, meta, 1, 64),
                 new ChunkPayload(SacaContainer.Tracks, trackBytes, (uint)tracks.Length, 32),
                 new ChunkPayload(SacaContainer.Segments, index, (uint)segmentCount, 32),
-                new ChunkPayload(SacaContainer.Data, allData.ToArray()),
+                new ChunkPayload(SacaContainer.Data, Array.Empty<byte>()),
                 new ChunkPayload(SacaContainer.Root, rootBytes, (uint)sampleCount, 28)
             };
             if (additiveReference.Length != 0)
@@ -154,7 +175,7 @@ namespace SA.Animation.Content
                 for (var i = 0; i < contactWeights.Length; i++) ContentWire.Single(contactBytes.AsSpan(i * 4), contactWeights[i]);
                 chunks.Add(new ChunkPayload(SacaContainer.Contacts, contactBytes, (uint)sampleCount, 16, false));
             }
-            var result = SacaFile.Create(SacaKind.Clip, family, chunks.ToArray(), out bytes);
+            var result = SacaFile.CreateWithData(SacaKind.Clip, family, chunks.ToArray(), allData.GetBuffer().AsSpan(0, (int)allData.Length), out bytes);
             if (result == AnimationError.None)
                 report = new CompressionReport(bytes.Length, segmentCount, fallbacks, defaults, constants, worst);
             return result;
@@ -179,9 +200,13 @@ namespace SA.Animation.Content
             return tracks;
         }
 
-        static byte[] Segment(ReadOnlySpan<Pose> samples, int bones, int first, int frames, ReadOnlySpan<TrackDescription> tracks, bool packed)
+        static (int Header, int Stride) SegmentLayout(int positions, int rotations, bool packed) => packed
+            ? (32 * positions + 8 * rotations, 6 * positions + 8 * rotations)
+            : (8 * (positions + rotations), 12 * positions + 16 * rotations);
+
+        static void WriteSegment(ReadOnlySpan<Pose> samples, int bones, int first, int frames, ReadOnlySpan<TrackDescription> tracks, bool packed, Span<byte> output)
         {
-            using var output = new MemoryStream();
+            output.Clear();
             for (var i = 0; i < tracks.Length; i++)
             {
                 var track = tracks[i];
@@ -190,9 +215,9 @@ namespace SA.Animation.Content
                 var encoding = packed ? (position ? TrackEncoding.Position16 : TrackEncoding.Quaternion8) : (position ? TrackEncoding.Position32 : TrackEncoding.Quaternion32);
                 var stride = packed ? (position ? 6 : 8) : (position ? 12 : 16);
                 var header = packed && position ? 32 : 8;
-                var block = new byte[header + frames * stride];
+                var block = output.Slice(0, header + frames * stride);
                 block[0] = (byte)encoding;
-                BinaryPrimitives.WriteUInt32LittleEndian(block.AsSpan(4), (uint)block.Length);
+                BinaryPrimitives.WriteUInt32LittleEndian(block.Slice(4), (uint)block.Length);
                 var min = samples[first * bones + track.Bone].Position;
                 var max = min;
                 if (packed && position)
@@ -203,21 +228,20 @@ namespace SA.Animation.Content
                         min = new Float3(Math.Min(min.X, value.X), Math.Min(min.Y, value.Y), Math.Min(min.Z, value.Z));
                         max = new Float3(Math.Max(max.X, value.X), Math.Max(max.Y, value.Y), Math.Max(max.Z, value.Z));
                     }
-                    ContentWire.Vector(block.AsSpan(8), min);
-                    ContentWire.Vector(block.AsSpan(20), max);
+                    ContentWire.Vector(block.Slice(8), min);
+                    ContentWire.Vector(block.Slice(20), max);
                 }
                 for (var frame = 0; frame < frames; frame++)
                 {
                     var pose = samples[(first + frame) * bones + track.Bone];
-                    var data = block.AsSpan(header + frame * stride, stride);
+                    var data = block.Slice(header + frame * stride, stride);
                     if (packed && position) PackedPosition.Encode(pose.Position, min, max, data);
                     else if (packed) PackedRotation.Encode(pose.Rotation, data);
                     else if (position) ContentWire.Vector(data, pose.Position);
                     else ContentWire.Rotation(data, Quaternion.Canonical(pose.Rotation));
                 }
-                output.Write(block, 0, block.Length);
+                output = output.Slice(block.Length);
             }
-            return output.ToArray();
         }
 
         static AnimationError Validate(ReadOnlySpan<byte> bytes, bool packed, ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<int> parents,

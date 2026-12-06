@@ -20,7 +20,13 @@ namespace SA.Animation.Content
 
     public static class SacaFile
     {
-        public static AnimationError Create(SacaKind kind, AssetId family, ReadOnlySpan<ChunkPayload> chunks, out byte[] bytes)
+        public static AnimationError Create(SacaKind kind, AssetId family, ReadOnlySpan<ChunkPayload> chunks, out byte[] bytes) =>
+            Create(kind, family, chunks, false, default, out bytes);
+
+        internal static AnimationError CreateWithData(SacaKind kind, AssetId family, ReadOnlySpan<ChunkPayload> chunks, ReadOnlySpan<byte> data, out byte[] bytes) =>
+            Create(kind, family, chunks, true, data, out bytes);
+
+        static AnimationError Create(SacaKind kind, AssetId family, ReadOnlySpan<ChunkPayload> chunks, bool replaceData, ReadOnlySpan<byte> data, out byte[] bytes)
         {
             bytes = Array.Empty<byte>();
             if (family.IsEmpty || (kind != SacaKind.Clip && kind != SacaKind.Retarget) || chunks.Length == 0 || chunks.Length > SacaContainer.MaxChunks)
@@ -28,9 +34,13 @@ namespace SA.Animation.Content
             var cursor = 128L + chunks.Length * 32;
             for (var i = 0; i < chunks.Length; i++)
             {
-                if (chunks[i].Bytes == null || (chunks[i].Stride == 0 ? chunks[i].Count != 0 : chunks[i].Count * (ulong)chunks[i].Stride != (ulong)chunks[i].Bytes.Length))
+                var chunk = chunks[i];
+                if (chunk.Bytes == null)
                     return AnimationError.InvalidFormat;
-                cursor = Align(cursor) + chunks[i].Bytes.Length;
+                var length = (replaceData && chunk.Tag == SacaContainer.Data ? data : chunk.Bytes).Length;
+                if (chunk.Stride == 0 ? chunk.Count != 0 : chunk.Count * (ulong)chunk.Stride != (ulong)length)
+                    return AnimationError.InvalidFormat;
+                cursor = Align(cursor) + length;
                 if (cursor > SacaContainer.MaxFileBytes)
                     return AnimationError.CapacityExceeded;
             }
@@ -49,14 +59,15 @@ namespace SA.Animation.Content
                 cursor = Align(cursor);
                 var entry = result.AsSpan(128 + i * 32, 32);
                 var chunk = chunks[i];
+                ReadOnlySpan<byte> payload = replaceData && chunk.Tag == SacaContainer.Data ? data : chunk.Bytes;
                 BinaryPrimitives.WriteUInt32LittleEndian(entry, chunk.Tag);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(4), chunk.Flags);
                 BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(8), (ulong)cursor);
-                BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(16), (ulong)chunk.Bytes.Length);
+                BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(16), (ulong)payload.Length);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(24), chunk.Count);
                 BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(28), chunk.Stride);
-                chunk.Bytes.CopyTo(result.AsSpan((int)cursor));
-                cursor += chunk.Bytes.Length;
+                payload.CopyTo(result.AsSpan((int)cursor));
+                cursor += payload.Length;
             }
             Span<SacaChunk> directory = stackalloc SacaChunk[SacaContainer.MaxChunks];
             var error = SacaContainer.ReadDirectory(result, directory, out _, out _);
