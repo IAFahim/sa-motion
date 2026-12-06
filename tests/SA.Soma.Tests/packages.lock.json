@@ -93,6 +93,12 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "sa-soma-bake": {
+        "type": "Project",
+        "dependencies": {
+          "SA.Soma": "[0.1.0, )"
+        }
+      },
       "sa.animation": {
         "type": "Project",
         "dependencies": {

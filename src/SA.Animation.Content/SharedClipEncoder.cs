@@ -163,7 +163,9 @@ namespace SA.Animation.Content
         static TrackDescription[] Describe(ReadOnlySpan<Pose> samples, ReadOnlySpan<Pose> reference, int frames)
         {
             var tracks = new TrackDescription[reference.Length * 2];
-            for (var i = 0; i < tracks.Length; i++)
+            tracks[0] = new TrackDescription(0, TrackChannel.Position, TrackStorage.Default, default);
+            tracks[1] = new TrackDescription(0, TrackChannel.Rotation, TrackStorage.Default, default);
+            for (var i = 2; i < tracks.Length; i++)
             {
                 var bone = i / 2;
                 var channel = (TrackChannel)(i % 2);

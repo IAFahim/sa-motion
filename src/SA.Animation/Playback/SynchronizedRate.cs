@@ -44,8 +44,8 @@ namespace SA.Animation
             if (cycleWeighted)
             {
                 if (weights > 0f && weighted != 0f)
-                    return weights / weighted;
-                return members > 0 && plain != 0f ? members / plain : 0f;
+                    return Scalar.Finite(weights / weighted);
+                return members > 0 && plain != 0f ? Scalar.Finite(members / plain) : 0f;
             }
             return Scalar.Finite(weights > 0f ? weighted / weights : members > 0 ? plain / members : 0f);
         }

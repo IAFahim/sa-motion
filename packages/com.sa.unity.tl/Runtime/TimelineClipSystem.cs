@@ -38,7 +38,7 @@ namespace SA.Tl
                 return ClipId.None;
             for (var i = 0; i < sources.Length; i++)
                 if (sources[i].Is(clip))
-                    return Names.ClipAt(clips.AsNativeArray().AsReadOnlySpan(), i);
+                    return i < clips.Length && clips[i].Value.IsCreated ? Names.ClipAt(clips.AsNativeArray().AsReadOnlySpan(), i) : ClipId.None;
             return ClipId.None;
         }
 
@@ -49,7 +49,15 @@ namespace SA.Tl
                 return false;
             timeline.Played = timeline.Requests;
             clip = Find(sources, clips, timeline.Clip);
-            return !clip.IsNone;
+            if (clip.IsNone)
+            {
+                if (timeline.Clip.IsSet)
+                    UnityEngine.Debug.LogWarning("This character cannot play this clip yet. Add it to Rig Authoring > Animation packs.");
+                return false;
+            }
+            if (timeline.UseSourceLoop && sources[clip.Index].HasLoopMetadata)
+                timeline.Loop = sources[clip.Index].Loop;
+            return true;
         }
     }
 }

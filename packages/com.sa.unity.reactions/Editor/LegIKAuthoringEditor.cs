@@ -44,7 +44,7 @@ namespace SA.Reactions.Editor
             EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(LegIKAuthoring.RightFoot)), true);
             if (GUILayout.Button(new GUIContent("Find heel and ball from the skeleton", "Fill both foot overrides from the rest pose so you can adjust them. The orange gizmos show the result.")))
                 FillFeet(ik);
-            EditorGUILayout.HelpBox("Untick Foot IK per clip in Rig Authoring > Resolved animations for flips, jumps and anything airborne. Gameplay and timelines set LegIK.Weight or toggle the LegIK component at runtime.", MessageType.Info);
+            EditorGUILayout.HelpBox("For jumps, flips and other airborne clips, untick Plant in Rig Authoring > Resolved animations.", MessageType.Info);
             serializedObject.ApplyModifiedProperties();
         }
 

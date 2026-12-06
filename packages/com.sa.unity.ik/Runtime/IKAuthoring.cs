@@ -17,13 +17,12 @@ namespace SA.IK
 
     [DisallowMultipleComponent]
     [RequireComponent(typeof(RigAuthoring))]
-    public class IKAuthoring : MonoBehaviour
+    public class IKAuthoring : MonoBehaviour, ICpuPoseFeature
     {
         public Transform HeadTarget;
         [Range(0f, 1f)] public float HeadWeight = 1f;
         [Range(0f, 180f)] public float HeadAngle = 75f;
         public List<LimbTarget> ReachTargets = new List<LimbTarget> { new LimbTarget() };
 
-        void Reset() => GetComponent<RigAuthoring>().Engine = Engine.Cpu;
     }
 }

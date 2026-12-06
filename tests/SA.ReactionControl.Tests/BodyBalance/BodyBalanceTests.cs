@@ -71,6 +71,33 @@ public sealed class BodyBalanceTests
         }
     }
 
+    [Theory]
+    [InlineData(1f, 0f, .5f, -1f)]
+    [InlineData(0f, 1f, .25f, 1f)]
+    [InlineData(0f, 1f, .75f, -1f)]
+    public void SelectedAwayAndSideTurnsArePublished(float away, float side, float draw, float direction)
+    {
+        var p = BodyBalanceParams.Standard;
+        p.UseBodyTurn = 1;
+        p.UseHeadLook = 0;
+        p.TurnOffProb = p.TurnToTargetProb = p.TurnToVelocityProb = 0f;
+        p.TurnAwayProb = away;
+        p.TurnSideProb = side;
+        p.TurnSpeedGate = 0f;
+        var bodies = UprightBodies();
+        for (var i = 0; i < bodies.Length; i++)
+            bodies[i].LinearVelocity = new Float3(3f, 0f, 0f);
+        var state = BodyBalanceState.Activate(p, Quaternion.Identity, Quaternion.Identity);
+        state.TurnTime = 1f;
+        state.TurnRand = draw;
+        var input = LiveInput();
+        input.HasPushSource = 1;
+        input.PushSource = new Float3(2f, 1f, 0f);
+        var output = BodyBalance.Tick(p, ref state, bodies, ReadOnlySpan<SupportProbe>.Empty, input, PassiveDrives());
+        Assert.Equal((byte)1, output.HasTurn);
+        Assert.True(output.TurnIntent.X * direction > .9f);
+    }
+
     [Fact]
     public void SmallPush_StaysRecoveringWithBoundedResponse()
     {

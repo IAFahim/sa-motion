@@ -116,7 +116,7 @@ static int ExtractPose(string familyPath, string clipPath, string time, string r
             if (error != AnimationError.None) return Fail("sample " + error);
             var soma = new Pose[SomaRig.ModelJointCount];
             var saRoot = RigidPose.Identity;
-            if (keepRoot && clip.Root.Length == clip.SampleCount && !RelativeRoot(clip, times[i], times[times.Length - 1], step, out saRoot)) return Fail("root track unusable");
+            if (keepRoot && clip.Root.Length == clip.SampleCount && !RelativeRoot(clip, times[i], times[times.Length - 1], out saRoot)) return Fail("root track unusable");
             error = SomaUnretarget.ToSoma(retarget!, sa, saRoot, soma);
             if (error != AnimationError.None) return Fail("unretarget " + error);
             var skeleton = new Pose[SomaRig.SkeletonJointCount];
@@ -148,14 +148,8 @@ static int ExtractPose(string familyPath, string clipPath, string time, string r
     }
 }
 
-static bool RelativeRoot(SharedClip clip, double seconds, double lastSeconds, double step, out RigidPose relative)
-{
-    relative = RigidPose.Identity;
-    if (step <= 0.0) return true;
-    var last = clip.Root[Math.Clamp((int)Math.Round(lastSeconds / step), 0, clip.SampleCount - 1)];
-    var current = clip.Root[Math.Clamp((int)Math.Round(seconds / step), 0, clip.SampleCount - 1)];
-    return RigidMath.TryInverse(last, out var inverse) && RigidMath.TryCompose(inverse, current, out relative);
-}
+static bool RelativeRoot(SharedClip clip, double seconds, double lastSeconds, out RigidPose relative) =>
+    RootMotion.Delta(clip.Root, clip.Duration, lastSeconds, seconds, clip.Loop, 1f, out relative) == AnimationError.None;
 
 static bool ParseTime(string token, double duration, double step, out double seconds)
 {
@@ -169,6 +163,7 @@ static bool ParseTime(string token, double duration, double step, out double sec
         seconds = token[0] == 's' ? frames * step : duration - frames * step;
     }
     else if (!double.TryParse(token, System.Globalization.NumberStyles.Float, culture, out seconds)) return false;
+    if (!double.IsFinite(seconds)) return false;
     seconds = Math.Clamp(seconds, 0.0, duration);
     return true;
 }
@@ -181,41 +176,85 @@ static int Fail(string message)
 
 static bool LoadFamily(string path, out AssetId id, out int[] parents, out Pose[] reference)
 {
+    id = default;
+    parents = Array.Empty<int>();
+    reference = Array.Empty<Pose>();
     using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
-    var rootElement = doc.RootElement;
-    var name = rootElement.GetProperty("family").GetString()!;
-    var version = rootElement.GetProperty("familyVersion").GetUInt32();
-    var bones = rootElement.GetProperty("bones");
+    var root = doc.RootElement;
+    if (!Field(root, "family", JsonValueKind.String, out var family) || string.IsNullOrWhiteSpace(family.GetString()))
+        return FamilyError("family must be a nonempty string");
+    var name = family.GetString()!;
+    if (!Field(root, "familyVersion", JsonValueKind.Number, out var versionField) || !versionField.TryGetUInt32(out var version))
+        return FamilyError("familyVersion must be an unsigned integer");
+    if (!Field(root, "bones", JsonValueKind.Array, out var bones) || bones.GetArrayLength() != CanonicalHumanoid.BoneCount)
+        return FamilyError($"bones must contain {CanonicalHumanoid.BoneCount} entries");
     var count = bones.GetArrayLength();
     var names = new string[count];
     parents = new int[count];
     reference = new Pose[count];
+    Span<float> values = stackalloc float[4];
     var index = 0;
     foreach (var bone in bones.EnumerateArray())
     {
-        names[index] = bone.GetProperty("name").GetString()!;
-        parents[index] = bone.GetProperty("parent").GetInt32();
-        var local = bone.GetProperty("referenceLocal");
-        var p = local.GetProperty("position");
-        var q = local.GetProperty("rotation");
-        var s = local.GetProperty("scale");
-        reference[index] = new Pose
-        {
-            Position = new Float3(p[0].GetSingle(), p[1].GetSingle(), p[2].GetSingle()),
-            Rotation = new Quaternion(q[0].GetSingle(), q[1].GetSingle(), q[2].GetSingle(), q[3].GetSingle()),
-            Scale = new Float3(s[0].GetSingle(), s[1].GetSingle(), s[2].GetSingle())
-        };
+        if (!Field(bone, "name", JsonValueKind.String, out var boneName) || string.IsNullOrWhiteSpace(boneName.GetString()))
+            return FamilyError($"bones[{index}].name must be a nonempty string");
+        names[index] = boneName.GetString()!;
+        if (!Field(bone, "parent", JsonValueKind.Number, out var parent) || !parent.TryGetInt32(out parents[index]))
+            return FamilyError($"bones[{index}].parent must be an integer");
+        if (!Field(bone, "referenceLocal", JsonValueKind.Object, out var local))
+            return FamilyError($"bones[{index}].referenceLocal must be an object");
+        if (!VectorField(local, "position", values[..3]))
+            return FamilyError($"bones[{index}].referenceLocal.position must contain 3 finite numbers");
+        var position = new Float3(values[0], values[1], values[2]);
+        if (!VectorField(local, "rotation", values))
+            return FamilyError($"bones[{index}].referenceLocal.rotation must contain 4 finite numbers");
+        var rotation = new Quaternion(values[0], values[1], values[2], values[3]);
+        if (!VectorField(local, "scale", values[..3]))
+            return FamilyError($"bones[{index}].referenceLocal.scale must contain 3 finite numbers");
+        reference[index] = new Pose { Position = position, Rotation = rotation, Scale = new Float3(values[0], values[1], values[2]) };
         index++;
     }
 
     var error = ContentIdentity.Skeleton(name, version, names, parents, reference, out id);
     if (error != AnimationError.None)
-    {
-        Console.Error.WriteLine("error: family identity " + error);
-        return false;
-    }
+        return FamilyError("family identity " + error);
+    var published = Convert.FromHexString("90cb280f14f3f02fbfe0beaeda925711d6886c2aac8e814ac04516f4946cd099");
+    var canonicalId = new AssetId(BinaryPrimitives.ReadUInt64LittleEndian(published), BinaryPrimitives.ReadUInt64LittleEndian(published.AsSpan(8)),
+        BinaryPrimitives.ReadUInt64LittleEndian(published.AsSpan(16)), BinaryPrimitives.ReadUInt64LittleEndian(published.AsSpan(24)));
+    if (id != canonicalId)
+        return FamilyError("only the published canonical Humanoid v1 family is supported");
 
+    var canonicalParents = new int[count];
+    var canonical = new Pose[count];
+    if (CanonicalHumanoid.WriteReference(canonicalParents, canonical) != AnimationError.None)
+        return FamilyError("compiled canonical Humanoid v1 reference is invalid");
+    for (var i = 0; i < count; i++)
+        if (parents[i] != canonicalParents[i] || !reference[i].Position.Equals(canonical[i].Position)
+            || !reference[i].Rotation.Equals(canonical[i].Rotation) || !reference[i].Scale.Equals(canonical[i].Scale))
+            return FamilyError($"bones[{i}] does not match the compiled canonical Humanoid v1 reference");
     return true;
+}
+
+static bool Field(JsonElement parent, string name, JsonValueKind kind, out JsonElement value)
+{
+    value = default;
+    return parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out value) && value.ValueKind == kind;
+}
+
+static bool VectorField(JsonElement parent, string name, Span<float> values)
+{
+    if (!Field(parent, name, JsonValueKind.Array, out var array) || array.GetArrayLength() != values.Length)
+        return false;
+    for (var i = 0; i < values.Length; i++)
+        if (array[i].ValueKind != JsonValueKind.Number || !array[i].TryGetSingle(out values[i]) || !float.IsFinite(values[i]))
+            return false;
+    return true;
+}
+
+static bool FamilyError(string details)
+{
+    Fail("family file: " + details);
+    return false;
 }
 
 static bool ReadMotion(byte[] bytes, out int frames, out float[] poses, out float[] contacts, out float fps)

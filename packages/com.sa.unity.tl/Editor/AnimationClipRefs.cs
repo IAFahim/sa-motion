@@ -19,7 +19,7 @@ namespace SA.Tl.Editor
         public static ClipSource SourceOf(AnimationClip clip)
         {
             var reference = Of(clip);
-            return new ClipSource { AssetX = reference.AssetX, AssetY = reference.AssetY, AssetZ = reference.AssetZ, AssetW = reference.AssetW, LocalId = reference.LocalId };
+            return new ClipSource { AssetX = reference.AssetX, AssetY = reference.AssetY, AssetZ = reference.AssetZ, AssetW = reference.AssetW, LocalId = reference.LocalId, Loop = reference.Loops, HasLoopMetadata = reference.IsSet };
         }
 
         public static AnimationClip ClipOf(in AnimationClipRef reference)

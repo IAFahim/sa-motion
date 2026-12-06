@@ -27,30 +27,18 @@ namespace SA.Reactions.Tests
 
             public void Dispose()
             {
-                var manager = World.EntityManager;
-                if (manager.HasBuffer<RagdollBody>(Root))
-                {
-                    var bodies = manager.GetBuffer<RagdollBody>(Root);
-                    for (var i = 0; i < bodies.Length; i++)
-                    {
-                        if (!manager.HasComponent<RagdollRefitTag>(bodies[i].Body))
-                            continue;
-                        var owned = manager.GetComponentData<RagdollRefitTag>(bodies[i].Body).Owned;
-                        if (owned.IsCreated && !owned.Equals(Baked0) && !owned.Equals(Baked1))
-                            owned.Dispose();
-                    }
-                }
+                World.Dispose();
                 if (Baked0.IsCreated)
                     Baked0.Dispose();
                 if (Baked1.IsCreated)
                     Baked1.Dispose();
-                World.Dispose();
             }
         }
 
         static Rig CreateRig(byte jointMode, float3 velocity)
         {
             var rig = new Rig { World = new World("SA.RagdollRefit") };
+            rig.World.GetOrCreateSystemManaged<RagdollColliderCleanupSystem>();
             var manager = rig.Manager;
             rig.Baked0 = CapsuleCollider.Create(new CapsuleGeometry
             {

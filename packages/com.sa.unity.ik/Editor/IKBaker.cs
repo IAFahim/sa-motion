@@ -1,9 +1,20 @@
+using UnityEditor;
 using Unity.Entities;
 using Unity.Mathematics;
 using UnityEngine;
 
 namespace SA.IK.Editor
 {
+    [CustomEditor(typeof(IKAuthoring))]
+    sealed class IKAuthoringEditor : UnityEditor.Editor
+    {
+        public override void OnInspectorGUI()
+        {
+            DrawDefaultInspector();
+            EditorGUILayout.HelpBox("Head and reach targets require CPU posing. This rig uses CPU while IK Authoring is present.", MessageType.Info);
+        }
+    }
+
     class IKBaker : Baker<IKAuthoring>
     {
         public override void Bake(IKAuthoring authoring)

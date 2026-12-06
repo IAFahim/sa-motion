@@ -22,7 +22,7 @@ namespace SA.Reactions
         [Tooltip("Start with leg IK enabled. Gameplay or a timeline toggles the LegIK component at runtime.")]
         public bool StartEnabled = true;
         [Range(0f, 1f)]
-        [Tooltip("Runtime strength. Multiplied by each clip's Foot IK tick and eased by Weight Half Life.")]
+        [Tooltip("Ground-planting strength, from 0 to 1. Applies only to clips with Plant enabled.")]
         public float Weight = 1f;
         [Tooltip("A starting point for every setting. Gentle keeps close to the animation and is the safe default.")]
         public LegPreset Preset = LegPreset.Gentle;

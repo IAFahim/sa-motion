@@ -1,4 +1,5 @@
 using SA.Editor;
+using SA.Humanoid;
 using UnityEditor;
 using UnityEngine;
 
@@ -7,6 +8,12 @@ namespace SA.Reactions.Editor
     [CustomEditor(typeof(RagdollAuthoring))]
     public class RagdollAuthoringEditor : UnityEditor.Editor
     {
+        static readonly string[] RoleLabels =
+        {
+            "Pelvis", "Torso", "Head", "Left upper arm", "Right upper arm", "Left forearm", "Right forearm",
+            "Left hand", "Right hand", "Left thigh", "Right thigh", "Left shin", "Right shin", "Left foot", "Right foot"
+        };
+
         bool overrides;
 
         [MenuItem("Tools/SA/Set Up Ragdoll")]
@@ -17,6 +24,7 @@ namespace SA.Reactions.Editor
             if (!root.TryGetComponent<RagdollAuthoring>(out _))
                 Undo.AddComponent<RagdollAuthoring>(root);
             var rig = root.GetComponent<RigAuthoring>();
+            Undo.RecordObject(rig, "Set Up SA Ragdoll");
             rig.Engine = Engine.Cpu;
             rig.Inertialize = true;
             EditorUtility.SetDirty(rig);
@@ -34,15 +42,25 @@ namespace SA.Reactions.Editor
             DrawPropertiesExcluding(serializedObject, "m_Script", "Overrides");
             overrides = EditorGUILayout.Foldout(overrides, "Bone overrides (optional)", true);
             if (overrides)
-                EditorGUILayout.PropertyField(serializedObject.FindProperty("Overrides"), true);
-            if (serializedObject.ApplyModifiedProperties() && authoring.Flinch != null)
             {
-                var rig = authoring.GetComponent<RigAuthoring>();
-                if (!rig.AnimationLibraries.Contains(authoring.Flinch))
-                    rig.AnimationLibraries.Add(authoring.Flinch);
-                EditorUtility.SetDirty(rig);
+                var bones = serializedObject.FindProperty("Overrides");
+                for (var i = 0; i < Roles.Count; i++)
+                {
+                    var entry = i < bones.arraySize ? bones.GetArrayElementAtIndex(i) : null;
+                    var existing = entry != null ? entry.objectReferenceValue : null;
+                    var bone = EditorGUILayout.ObjectField(RoleLabels[i], existing, typeof(Transform), true);
+                    if (bone == existing)
+                        continue;
+                    if (entry == null)
+                    {
+                        bones.arraySize = Roles.Count;
+                        entry = bones.GetArrayElementAtIndex(i);
+                    }
+                    entry.objectReferenceValue = bone;
+                }
+                EditorGUILayout.HelpBox("Leave empty to use the Humanoid Avatar or bone-name matching.", MessageType.Info);
             }
-            EditorGUILayout.HelpBox("The Avatar or humanoid bone names select all 15 body roles automatically. Override individual entries only for a custom skeleton.", MessageType.Info);
+            serializedObject.ApplyModifiedProperties();
         }
     }
 }

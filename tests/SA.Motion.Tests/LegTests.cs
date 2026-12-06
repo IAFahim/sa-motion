@@ -73,6 +73,26 @@ public class LegTests
     }
 
     [Fact]
+    public void ZeroWeightPreservesAnAnimatedKneeThatBendsBackwards()
+    {
+        var rig = new Rig(1) { Weight = 0f };
+        rig.Params.KneeFollow = 0f;
+        var input = new LegInput
+        {
+            Hip = Up,
+            Knee = new Float3(0f, .5f, -.25f),
+            Ankle = Float3.Zero,
+            Upper = Quaternion.Identity,
+            Lower = Quaternion.Identity,
+            Foot = Quaternion.Identity
+        };
+        Assert.Equal(Float3.Zero, rig.Step(input));
+        Assert.Equal(input.Upper, rig.Poses[0].Upper);
+        Assert.Equal(input.Lower, rig.Poses[0].Lower);
+        Assert.Equal(input.Ankle, rig.Poses[0].Ankle);
+    }
+
+    [Fact]
     public void ToeUpFootRollsOnItsHeelAndTheHeelStaysPinned()
     {
         var anchor = new Float3(0.3f, 0f, 0.2f);

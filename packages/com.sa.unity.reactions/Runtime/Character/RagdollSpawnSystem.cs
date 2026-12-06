@@ -27,50 +27,37 @@ namespace SA.Reactions
         static void Spawn(ref SystemState state, Entity rig)
         {
             var manager = state.EntityManager;
-            var specs = manager.GetBuffer<RagdollRoleSpec>(rig).ToNativeArray(Allocator.Temp);
+            using var specs = manager.GetBuffer<RagdollRoleSpec>(rig).ToNativeArray(Allocator.Temp);
             for (var i = 0; i < specs.Length; i++)
                 if (!manager.HasComponent<LocalToWorld>(specs[i].Bone))
                     return;
-            var boneBuffer = manager.GetBuffer<BoneEntity>(rig).ToNativeArray(Allocator.Temp);
+            using var boneBuffer = manager.GetBuffer<BoneEntity>(rig).ToNativeArray(Allocator.Temp);
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
-            var bodies = new NativeArray<Entity>(Roles.Count, Allocator.Temp);
-            var bodyBuffer = manager.GetBuffer<RagdollBody>(rig);
-            bodyBuffer.Length = Roles.Count;
-            for (var i = 0; i < specs.Length; i++)
+            using var bodies = new NativeArray<Entity>(Roles.Count, Allocator.Temp);
+            using var boneIndices = new NativeArray<int>(specs.Length, Allocator.Temp);
+            if (!ValidateSpecs(manager, specs, boneBuffer, boneIndices, out var error))
             {
-                var spec = specs[i];
-                var world = manager.GetComponentData<LocalToWorld>(spec.Bone);
-                var scale = math.length(world.Value.c0.xyz);
-                if (scale < 0.98f || scale > 1.02f)
-                {
-                    Debug.LogError($"Ragdoll needs a unit-scale rig; bone scale is {scale:F3}. Ragdoll disabled.");
-                    ragdoll.Spawned = 2;
-                    manager.SetComponentData(rig, ragdoll);
-                    return;
-                }
+                Debug.LogError(error);
+                ragdoll.Spawned = 2;
+                manager.SetComponentData(rig, ragdoll);
+                return;
             }
             if (!RagdollPose.Evaluate(manager, rig, out var modelPosition, out var modelRotation))
                 return;
+            var bodyBuffer = manager.GetBuffer<RagdollBody>(rig);
+            bodyBuffer.Length = Roles.Count;
             var origin = manager.GetComponentData<LocalToWorld>(rig);
             var originRotation = math.normalize(origin.Rotation);
             for (var i = 0; i < specs.Length; i++)
             {
                 var spec = specs[i];
-                var boneIndex = -1;
-                for (var b = 0; b < boneBuffer.Length; b++)
-                    if (boneBuffer[b].Value == spec.Bone)
-                        boneIndex = b;
-                if (boneIndex < 0)
-                {
-                    Debug.LogError("Ragdoll bone is not part of the SA rig skeleton. Ragdoll disabled.");
-                    ragdoll.Spawned = 2;
-                    manager.SetComponentData(rig, ragdoll);
-                    return;
-                }
+                var boneIndex = boneIndices[i];
+                var collider = spec.Shape.Value.Clone();
+                var mass = PhysicsMass.CreateDynamic(collider.Value.MassProperties, spec.Mass);
                 var body = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsVelocity), typeof(PhysicsMass), typeof(PhysicsDamping), typeof(PhysicsWorldIndex), typeof(RagdollOwner));
                 manager.SetComponentData(body, LocalTransform.FromPositionRotation(origin.Position + math.rotate(originRotation, modelPosition[boneIndex]), math.mul(originRotation, modelRotation[boneIndex])));
-                manager.SetComponentData(body, new PhysicsCollider { Value = spec.Shape });
-                var mass = PhysicsMass.CreateDynamic(spec.Shape.Value.MassProperties, spec.Mass);
+                manager.SetComponentData(body, new PhysicsCollider { Value = collider });
+                manager.AddComponentData(body, new RagdollRefitTag { Owned = collider });
                 mass.InverseInertia = math.min(mass.InverseInertia, new float3(MaxInverseInertia));
                 manager.SetComponentData(body, mass);
                 manager.SetComponentData(body, new PhysicsDamping { Linear = 0.02f, Angular = 0.08f });
@@ -103,8 +90,9 @@ namespace SA.Reactions
                             new BodyFrame(new RigidTransform(spec.JointFrameInChild, float3.zero)),
                             spec.ConeAngle, new Math.FloatRange(spec.PlaneRange.x, spec.PlaneRange.y), new Math.FloatRange(spec.TwistRange.x, spec.TwistRange.y),
                             out joint, out _);
-                    var jointEntity = manager.CreateEntity(typeof(PhysicsJoint), typeof(PhysicsConstrainedBodyPair), typeof(PhysicsWorldIndex));
+                    var jointEntity = manager.CreateEntity(typeof(PhysicsJoint), typeof(PhysicsConstrainedBodyPair), typeof(PhysicsWorldIndex), typeof(RagdollOwner));
                     manager.SetComponentData(jointEntity, joint);
+                    manager.SetComponentData(jointEntity, new RagdollOwner { Rig = rig, Role = spec.Role });
                     manager.SetComponentData(jointEntity, new PhysicsConstrainedBodyPair(parent, child, false));
                 }
                 manager.AddComponentData(child, new PoseDrive
@@ -125,6 +113,36 @@ namespace SA.Reactions
             ragdoll.Strength = ragdoll.MaxStrength;
             ragdoll.StandHeight = manager.GetComponentData<LocalTransform>(bodies[(int)Role.Pelvis]).Position.y;
             manager.SetComponentData(rig, ragdoll);
+        }
+        static bool ValidateSpecs(EntityManager manager, NativeArray<RagdollRoleSpec> specs, NativeArray<BoneEntity> bones, NativeArray<int> indices, out string error)
+        {
+            error = "SA: ragdoll has an invalid role, bone, collider or mass. Ragdoll disabled.";
+            if (specs.Length != Roles.Count)
+                return false;
+            uint roles = 0;
+            for (var i = 0; i < specs.Length; i++)
+            {
+                var spec = specs[i];
+                if ((uint)spec.Role >= Roles.Count || (roles & (1u << spec.Role)) != 0
+                    || (spec.Role == (int)Role.Pelvis ? spec.ParentRole != -1 : (uint)spec.ParentRole >= Roles.Count || spec.ParentRole == spec.Role)
+                    || !spec.Shape.IsCreated || !math.isfinite(spec.Mass) || spec.Mass <= 0f || !math.isfinite(1f / spec.Mass))
+                    return false;
+                roles |= 1u << spec.Role;
+                var index = -1;
+                for (var b = 0; b < bones.Length; b++)
+                    if (bones[b].Value == spec.Bone)
+                        index = b;
+                if (index < 0)
+                    return false;
+                indices[i] = index;
+                var scale = math.length(manager.GetComponentData<LocalToWorld>(spec.Bone).Value.c0.xyz);
+                if (!math.isfinite(scale) || scale < 0.98f || scale > 1.02f)
+                {
+                    error = $"SA: ragdoll needs a unit-scale rig; bone scale is {scale:F3}. Ragdoll disabled.";
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

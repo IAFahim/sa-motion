@@ -50,8 +50,10 @@ namespace SA.Animation
         public static PoseSum Add(in PoseSum sum, in Pose pose, float weight)
         {
             var w = Scalar.Finite(weight);
-            var anchor = sum.Weight > 0f ? sum.Rotation : pose.Rotation;
-            var rotation = Quaternion.Dot(pose.Rotation, anchor) < 0f ? -pose.Rotation : pose.Rotation;
+            var rotation = pose.Rotation;
+            if (rotation.W < 0f || (rotation.W == 0f && (rotation.Z < 0f
+                || (rotation.Z == 0f && (rotation.Y < 0f || (rotation.Y == 0f && rotation.X < 0f))))))
+                rotation = -rotation;
             return new PoseSum
             {
                 Position = Finite(sum.Position + pose.Position * w, Float3.Zero),

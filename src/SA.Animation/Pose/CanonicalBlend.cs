@@ -28,6 +28,22 @@ namespace SA.Animation
                         if ((long)(j + 1) * count > additiveReferences.Length) return AnimationError.InvalidFrame;
                         for (var b = 0; b < count; b++) if (!RigidMath.UnitPose(additiveReferences[j * count + b])) return AnimationError.InvalidFrame;
                     }
+            Span<int> order = stackalloc int[contributions.Length <= 64 ? contributions.Length : 0];
+            foreach (var layer in layers)
+            {
+                if (layer.Mode != ClipMode.Override || order.Length == 0)
+                    continue;
+                for (var i = layer.First; i < layer.First + layer.Count; i++)
+                {
+                    var at = i;
+                    while (at > layer.First && Before(contributions[i], contributions[order[at - 1]]))
+                    {
+                        order[at] = order[at - 1];
+                        at--;
+                    }
+                    order[at] = i;
+                }
+            }
             for (var bone = 0; bone < count; bone++)
             {
                 var pose = familyReference[bone];
@@ -41,14 +57,18 @@ namespace SA.Animation
                         for (var i = layer.First; i < layer.First + layer.Count; i++)
                         {
                             var weight = Weight(contributions[i], masks, count, bone);
-                            if (weight > largest) { largest = weight; anchor = i; }
+                            if (weight > largest || (weight == largest && Before(contributions[i], contributions[anchor])))
+                            { largest = weight; anchor = i; }
                         }
                         var sum = default(PoseSum);
                         if (anchor >= 0)
                         {
                             var referenceQ = decoded[anchor * count + bone].Rotation;
-                            for (var i = layer.First; i < layer.First + layer.Count; i++)
+                            var previous = -1;
+                            for (var position = layer.First; position < layer.First + layer.Count; position++)
                             {
+                                var i = order.Length != 0 ? order[position] : Next(contributions, layer, previous);
+                                previous = i;
                                 var weight = Weight(contributions[i], masks, count, bone);
                                 if (weight <= 0) continue;
                                 var sample = decoded[i * count + bone];
@@ -82,6 +102,35 @@ namespace SA.Animation
                 output[bone] = pose;
             }
             return AnimationError.None;
+        }
+
+        static int Next(ReadOnlySpan<ClipContribution> contributions, in LayerInput layer, int previous)
+        {
+            var next = -1;
+            for (var i = layer.First; i < layer.First + layer.Count; i++)
+            {
+                if (previous >= 0 && !Earlier(contributions, previous, i))
+                    continue;
+                if (next < 0 || Earlier(contributions, i, next))
+                    next = i;
+            }
+            return next;
+        }
+
+        static bool Earlier(ReadOnlySpan<ClipContribution> contributions, int a, int b) =>
+            Before(contributions[a], contributions[b]) || (a < b && !Before(contributions[b], contributions[a]));
+
+        static bool Before(in ClipContribution a, in ClipContribution b)
+        {
+            if (a.Clip.Slot != b.Clip.Slot)
+                return a.Clip.Slot < b.Clip.Slot;
+            if (a.Clip.Generation != b.Clip.Generation)
+                return a.Clip.Generation < b.Clip.Generation;
+            if (a.MaskIndex != b.MaskIndex)
+                return a.MaskIndex < b.MaskIndex;
+            if (a.SampleSeconds != b.SampleSeconds)
+                return a.SampleSeconds < b.SampleSeconds;
+            return a.Weight < b.Weight;
         }
 
         static float Weight(in ClipContribution contribution, ReadOnlySpan<float> masks, int bones, int bone) =>

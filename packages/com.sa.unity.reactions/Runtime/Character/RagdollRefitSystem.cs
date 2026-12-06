@@ -1,6 +1,7 @@
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
+using Unity.Physics;
 using Unity.Physics.Systems;
 using SA.Shape.Unity;
 
@@ -51,6 +52,12 @@ namespace SA.Reactions
                 return;
             }
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
+            var skeleton = manager.GetComponentData<Rig>(rig).Value;
+            if (!skeleton.IsCreated || skeleton.Value.Bones.Length != snapshotJoints.Length)
+            {
+                RagdollRefit.Refuse(manager, rig, RagdollRefitError.InvalidSnapshot);
+                return;
+            }
             var total = 0f;
             for (var i = 0; i < specs.Length; i++)
                 total += specs[i].Mass;
@@ -71,8 +78,13 @@ namespace SA.Reactions
                         return;
                     }
                     var anchor = float3.zero;
-                    if (ragdoll.JointMode != 2)
-                        anchor = snapshotJoints[bone].Anchor;
+                    var parentRole = bodies[i].ParentRole;
+                    if (ragdoll.JointMode != 2 && parentRole >= 0
+                        && (parentRole >= bodies.Length || !AnchorInParent(ref skeleton.Value, snapshotJoints, bone, bodies[parentRole].BoneIndex, out anchor)))
+                    {
+                        RagdollRefit.Refuse(manager, rig, RagdollRefitError.InvalidSnapshot);
+                        return;
+                    }
                     snapshots[i] = new RagdollRefitSnapshot
                     {
                         ColliderCenter = snapshotBodies[bone].ColliderCenter,
@@ -87,6 +99,82 @@ namespace SA.Reactions
             finally
             {
                 snapshots.Dispose();
+            }
+        }
+
+        static bool AnchorInParent(ref RigBlob skeleton, DynamicBuffer<ShapePhysicalJoint> joints, int child, int parent, out float3 anchor)
+        {
+            anchor = float3.zero;
+            if (parent < 0 || parent >= child)
+                return false;
+            for (var bone = child; bone != parent;)
+            {
+                var next = joints[bone].ParentBone;
+                if (next < parent || next >= bone || next != skeleton.Bones[bone].Parent)
+                    return false;
+                anchor = joints[bone].Anchor + math.rotate(skeleton.Bones[bone].Rest.Rotation, anchor);
+                bone = next;
+            }
+            return math.all(math.isfinite(anchor));
+        }
+    }
+    [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
+    [UpdateBefore(typeof(RagdollRefitSystem))]
+    [UpdateBefore(typeof(PhysicsSystemGroup))]
+    internal partial struct RagdollDespawnSystem : ISystem
+    {
+        public void OnUpdate(ref SystemState state)
+        {
+            var manager = state.EntityManager;
+            using var commands = new EntityCommandBuffer(Allocator.Temp);
+            foreach (var (owner, entity) in SystemAPI.Query<RefRO<RagdollOwner>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludeDisabledEntities))
+                if (!manager.HasComponent<Ragdoll>(owner.ValueRO.Rig))
+                    commands.DestroyEntity(entity);
+            commands.Playback(manager);
+        }
+    }
+
+    [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
+    [UpdateAfter(typeof(PhysicsSystemGroup))]
+    public partial class RagdollColliderCleanupSystem : SystemBase
+    {
+        EntityQuery retired;
+        EntityQuery owned;
+
+        protected override void OnCreate()
+        {
+            retired = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<RagdollRefitTag>() },
+                None = new[] { ComponentType.ReadOnly<PhysicsCollider>() },
+                Options = EntityQueryOptions.IncludeDisabledEntities
+            });
+            owned = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<RagdollRefitTag>() },
+                Options = EntityQueryOptions.IncludeDisabledEntities
+            });
+        }
+
+        protected override void OnUpdate()
+        {
+            if (retired.IsEmptyIgnoreFilter)
+                return;
+            DisposeColliders(retired);
+            EntityManager.RemoveComponent<RagdollRefitTag>(retired);
+        }
+
+        protected override void OnDestroy() => DisposeColliders(owned);
+
+        void DisposeColliders(EntityQuery query)
+        {
+            EntityManager.CompleteAllTrackedJobs();
+            using var tags = query.ToComponentDataArray<RagdollRefitTag>(Allocator.Temp);
+            foreach (var tag in tags)
+            {
+                var collider = tag.Owned;
+                if (collider.IsCreated)
+                    collider.Dispose();
             }
         }
     }

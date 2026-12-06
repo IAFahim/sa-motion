@@ -39,6 +39,91 @@ public class SharedCodecTests
     }
 
     [Fact]
+    public void OverrideContributorsAccumulateInIdentityOrderBitForBit()
+    {
+        var angle = 140f * MathF.PI / 180f;
+        var forward = new Float3(0, 0, 1);
+        var poses = new[]
+        {
+            Pose.Identity,
+            new Pose { Position = new Float3(-10000000f, 0, 0), Rotation = Quaternion.AxisAngle(forward, angle), Scale = Float3.One },
+            new Pose { Position = new Float3(10000000f, 0, 0), Rotation = Quaternion.AxisAngle(forward, -angle), Scale = Float3.One }
+        };
+        poses[0].Position = new Float3(.125f, 0, 0);
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, poses.Length) };
+        var reference = new[] { Pose.Identity };
+        var expected = new Pose[1];
+        var actual = new Pose[1];
+        var contributions = new ClipContribution[3];
+        var decoded = new Pose[3];
+        foreach (var order in new[] { new[] { 0, 1, 2 }, new[] { 2, 0, 1 }, new[] { 1, 2, 0 } })
+        {
+            for (var i = 0; i < order.Length; i++)
+            {
+                contributions[i] = new ClipContribution(new ClipHandle((uint)order[i], 1), 0, 1f);
+                decoded[i] = poses[order[i]];
+            }
+            Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual));
+            if (order[0] == 0)
+                expected[0] = actual[0];
+            else
+                Assert.True(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(
+                    System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())));
+        }
+    }
+
+    [Fact]
+    public void AcceptedNearIdentityRootEncodesAsDefault()
+    {
+        var reference = Reference();
+        var samples = Reference();
+        samples[0].Position = new Float3(0.0000005f, 0f, 0f);
+        Assert.Equal(AnimationError.None, SharedClipEncoder.Encode(Family, Parents, reference, samples, 1, 0, false,
+            RootPolicy.None, new[] { RigidPose.Identity }, default, default, default, true, CompressionLimits.Default, out var bytes, out _));
+        Assert.Equal(AnimationError.None, SharedClipReader.Load(bytes, Family, reference, out var clip));
+        Assert.Equal(TrackStorage.Default, clip!.Tracks[0].Storage);
+    }
+
+    [Fact]
+    public void OverrideBlendUsesOneHemisphereForAllItsSamples()
+    {
+        var angle = 140f * MathF.PI / 180f;
+        var front = Pose.Identity;
+        var a = Pose.Identity;
+        var b = Pose.Identity;
+        a.Rotation = Quaternion.AxisAngle(new Float3(0, 0, 1), angle);
+        b.Rotation = Quaternion.AxisAngle(new Float3(0, 0, 1), -angle);
+        var expected = PoseMath.Mean(PoseMath.Add(PoseMath.Add(PoseMath.Add(default, front, 1f), a, 1f), b, 1f));
+        var swapped = PoseMath.Mean(PoseMath.Add(PoseMath.Add(PoseMath.Add(default, front, 1f), b, 1f), a, 1f));
+        Assert.Equal(expected.Rotation, swapped.Rotation);
+        Assert.Equal(Quaternion.Identity, expected.Rotation);
+    }
+
+    [Fact]
+    public void LoadedSegmentsUseOnlyDynamicBlocksAndSampleBitForBit()
+    {
+        var bytes = Encode();
+        var reference = Reference();
+        Assert.Equal(AnimationError.None, SharedClipReader.Load(bytes, Family, reference, out var clip));
+        var pose = new Pose[reference.Length];
+        var expected = new Pose[reference.Length];
+        var dense = new TrackBlock[clip!.Tracks.Length];
+        foreach (var segment in clip.Segments)
+            Assert.Equal(Array.FindAll(clip.Tracks, track => track.Storage == TrackStorage.Dynamic).Length, segment.Blocks.Length);
+        foreach (var seconds in new[] { 0d, .135, .47, .75, .99 })
+        {
+            Assert.Equal(AnimationError.None, SampleLocator.Locate(clip.Duration, clip.SampleCount, seconds, clip.Loop, out var frame));
+            var segment = clip.Segments[frame.Segment];
+            Assert.Equal(AnimationError.None, SegmentDecoder.Bind(clip.Tracks, segment.SampleCount, segment.Bytes, true, dense));
+            Assert.Equal(AnimationError.None, SegmentDecoder.Decode(clip.Tracks, dense, segment.Bytes, segment.SampleCount,
+                frame.First - segment.FirstSample, frame.Second - segment.FirstSample, frame.Alpha, reference, expected));
+            Assert.Equal(AnimationError.None, clip.Sample(seconds, reference, pose));
+            Assert.True(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(pose.AsSpan())));
+        }
+    }
+
+    [Fact]
     public void QuaternionGoldenAndRandomRoundTripsMeetErrorBudget()
     {
         var random = new Random(20261103);

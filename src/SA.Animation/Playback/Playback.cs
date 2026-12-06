@@ -87,7 +87,7 @@ namespace SA.Animation
 
         public static float SyncedRate(ReadOnlySpan<float> durations, ReadOnlySpan<ClipState> states, int count, byte layer)
         {
-            var synced = new SynchronizedRate(cycleWeighted: false);
+            var synced = new SynchronizedRate(cycleWeighted: true);
             var live = Live(count, states.Length);
             for (var i = 0; i < live; i++)
             {

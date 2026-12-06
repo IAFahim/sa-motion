@@ -171,7 +171,22 @@ namespace SA.Motion.Legs
             state.Output.Capture(output, dt);
             var weightedAnkle = ankle + (output.Position - ankle) * p.Weight;
             var weightedFoot = Nlerp(input.Foot, output.Rotation, p.Weight);
-            var reach = SoftReach.Leg(hip, knee, ankle, weightedAnkle, ahead, p.KneeFollow, p.Softness, p.MaxStretch);
+            if (p.Weight <= 0f)
+            {
+                pose = new LegPose
+                {
+                    Upper = input.Upper,
+                    Lower = input.Lower,
+                    Foot = input.Foot,
+                    Ankle = ankle,
+                    Contact = ankle + Quaternion.Rotate(input.Foot, Fulcrum.Pivot(shape, p.TurnPivot)),
+                    Stretch = 1f,
+                    Planted = state.Planted
+                };
+                return;
+            }
+            var kneeFollow = p.Weight >= 1f ? p.KneeFollow : 1f - (1f - p.KneeFollow) * p.Weight;
+            var reach = SoftReach.Leg(hip, knee, ankle, weightedAnkle, ahead, kneeFollow, p.Softness, p.MaxStretch);
             pose = new LegPose
             {
                 Upper = LegMath.Unit(reach.Valid ? Quaternion.Multiply(reach.UpperDelta, input.Upper) : input.Upper),

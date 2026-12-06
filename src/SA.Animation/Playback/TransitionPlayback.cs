@@ -46,7 +46,7 @@ namespace SA.Animation
         {
             Span<ClipIndex> clips = stackalloc ClipIndex[1];
             clips[0] = clip;
-            var decision = Decide(ref intent, key, clips, seconds, options);
+            var decision = Decide(ref intent, key, clips, seconds, options, false);
             if (decision != RequestDecision.Misuse)
                 Playback.Play(states, ref count, clip, Started(decision, options));
             return decision;
@@ -54,7 +54,9 @@ namespace SA.Animation
 
         public static RequestDecision Blend(Span<ClipState> states, ref int count, ref TransitionIntent intent, uint key, ReadOnlySpan<ClipIndex> clips, ReadOnlySpan<float> weights, float seconds, in PlayOptions options)
         {
-            var decision = Decide(ref intent, key, clips, seconds, options);
+            if (clips.Length != weights.Length)
+                return RequestDecision.Misuse;
+            var decision = Decide(ref intent, key, clips, seconds, options, true);
             if (decision != RequestDecision.Misuse)
                 Playback.Blend(states, ref count, clips, weights, 0f, Started(decision, options));
             return decision;
@@ -76,6 +78,9 @@ namespace SA.Animation
             return includeMirror ? Fold(hash, mirrored ? 1u : 0u) : hash;
         }
 
+        public static uint CommandMembership(uint membership, bool blend, Wrap wrap) =>
+            blend ? Fold(membership, 0x100u) : wrap != Wrap.Loop ? Fold(membership, 0x100u + (uint)wrap) : membership;
+
         public static uint AddClip(uint membership, ClipIndex clip) => Fold(membership, clip.Value);
 
         static uint Fold(uint hash, uint value) => unchecked((hash ^ value) * 16777619u);
@@ -85,8 +90,8 @@ namespace SA.Animation
         static PlayOptions Started(RequestDecision decision, in PlayOptions options) =>
             options.WithRestart(Restarts(decision, options.Restart));
 
-        static RequestDecision Decide(ref TransitionIntent intent, uint key, ReadOnlySpan<ClipIndex> clips, float seconds, in PlayOptions options) =>
-            Request(ref intent, key, Membership(clips, options), Scalar.Max(0f, Scalar.Finite(seconds)), options.Restart);
+        static RequestDecision Decide(ref TransitionIntent intent, uint key, ReadOnlySpan<ClipIndex> clips, float seconds, in PlayOptions options, bool blend) =>
+            Request(ref intent, key, CommandMembership(Membership(clips, options), blend, options.Wrap), Scalar.Max(0f, Scalar.Finite(seconds)), options.Restart);
 
         public static RequestDecision Request(ref TransitionIntent intent, uint key, uint membership, float nonNegativeSeconds, bool restart)
         {

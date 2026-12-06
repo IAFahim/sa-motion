@@ -167,12 +167,14 @@ internal sealed class PlaybackReference : IPlaybackSurface
                 continue;
             var rate = Rate(state);
             var weight = Math.Max(0f, state.Weight * state.Fade);
-            weighted += weight * rate;
+            if (rate == 0f)
+                continue;
+            weighted += weight / rate;
             weights += weight;
-            plain += rate;
+            plain += 1f / rate;
             count++;
         }
-        return weights > 0f ? weighted / weights : count > 0 ? plain / count : 0f;
+        return weights > 0f && weighted != 0f ? weights / weighted : count > 0 && plain != 0f ? count / plain : 0f;
     }
 
     public void Step(float deltaTime)
@@ -222,7 +224,7 @@ internal sealed class PlaybackReference : IPlaybackSurface
                 states.Add(new ClipState
                 {
                     Clip = clips[k], Layer = layer, Mode = options.Mode, Mask = options.Mask, Synced = synced ? (byte)1 : (byte)0,
-                    Wrap = synced ? Wrap.Loop : options.Wrap, Phase = synced ? groupPhase : 0f, Fade = 0f
+                    Wrap = synced ? Wrap.Loop : options.Wrap, Phase = synced ? groupPhase : options.Wrap == Wrap.Clamp && options.Speed < 0f ? 1f : 0f, Fade = 0f
                 });
                 pick = states.Count - 1;
             }
@@ -301,7 +303,9 @@ internal sealed class PlaybackReference : IPlaybackSurface
 
     public RequestDecision TransitionBlend(uint key, ClipIndex[] clips, float[] weights, float seconds, PlayOptions options)
     {
-        var decision = Decide(key, clips, seconds, options);
+        if (clips.Length != weights.Length)
+            return RequestDecision.Misuse;
+        var decision = Decide(key, clips, seconds, options, true);
         if (decision != RequestDecision.Misuse)
             Blend(clips, weights, 0f, Started(decision, options));
         return decision;
@@ -310,9 +314,12 @@ internal sealed class PlaybackReference : IPlaybackSurface
     static PlayOptions Started(RequestDecision decision, PlayOptions options) =>
         decision == RequestDecision.Start ? options.WithRestart(true) : options;
 
-    RequestDecision Decide(uint key, ClipIndex[] clips, float seconds, PlayOptions options)
+    RequestDecision Decide(uint key, ClipIndex[] clips, float seconds, PlayOptions options, bool blend = false)
     {
-        var decision = TransitionRequests.Decide(intent.Request, key, Membership(clips, options), options.Restart, out var next);
+        var membership = Membership(clips, options);
+        if (blend || options.Wrap != Wrap.Loop)
+            membership = (membership ^ (blend ? 0x100u : 0x100u + (uint)options.Wrap)) * 16777619u;
+        var decision = TransitionRequests.Decide(intent.Request, key, membership, options.Restart, out var next);
         if (decision != RequestDecision.Start)
             return decision;
         intent.Request = next;
@@ -389,6 +396,34 @@ public class PlaybackTests
     static PlayOptions Plain => PlayOptions.Default;
 
     static float Next(Random random, float limit) => (float)(random.NextDouble() * limit);
+
+    [Fact]
+    public void SyncedBlendAdvancesAtTheUnityCycleRate()
+    {
+        Span<ClipState> states = stackalloc ClipState[2];
+        var count = 0;
+        Playback.Blend(states, ref count, new[] { First, Second }, new[] { .5f, .5f }, 0f, Plain);
+        Playback.Step(states, ref count, new[] { 1f, 3f }, 1f);
+        Assert.Equal(PlaybackChecks.Bits(.5f), PlaybackChecks.Bits(states[0].Phase));
+        Assert.Equal(PlaybackChecks.Bits(states[0].Phase), PlaybackChecks.Bits(states[1].Phase));
+    }
+
+    [Fact]
+    public void ReverseClampStartsAtTheEndAndSpeedChangesKeepPhase()
+    {
+        var track = new PlaybackTrack(2);
+        var forward = Plain.WithWrap(Wrap.Clamp);
+        var reverse = forward.WithSpeed(-1f);
+        track.Play(First, reverse);
+        Assert.Equal(1f, track[0].Phase);
+        Assert.False(track.HasFinished(0, First));
+        track.Step(.25f);
+        Assert.Equal(.75f, track[0].Phase);
+        track.Play(First, forward);
+        Assert.Equal(.75f, track[0].Phase);
+        track.Play(First, reverse.WithRestart(true));
+        Assert.Equal(1f, track[0].Phase);
+    }
 
     [Fact]
     public void CommandsAreIdempotent()
@@ -555,15 +590,15 @@ public class PlaybackTests
     {
         var track = new PlaybackTrack(8);
         track.Blend(new[] { First, Second }, new[] { 0.25f, 0.75f }, 0f, Plain);
-        Assert.Equal(0.625f, track.SyncedRate(0), 6);
+        Assert.Equal(1f / 1.75f, track.SyncedRate(0), 6);
         Assert.Equal(0f, track.SyncedRate(1));
         track.Play(Third, Plain.WithLayer(1));
         Assert.Equal(0f, track.SyncedRate(1));
         track.Blend(new[] { First, Second }, new[] { 0f, 0f }, 0f, Plain.WithLayer(2));
-        Assert.Equal(0.75f, track.SyncedRate(2), 6);
+        Assert.Equal(2f / 3f, track.SyncedRate(2), 6);
         track.Step(0.2f);
         Assert.Equal(track[0].Phase, track[1].Phase);
-        Assert.Equal(0.125f, track[0].Phase, 6);
+        Assert.Equal(0.2f / 1.75f, track[0].Phase, 6);
     }
 
     [Fact]
@@ -578,7 +613,7 @@ public class PlaybackTests
         track.Play(Second, Plain.WithLayer(1).WithWrap(Wrap.PingPong));
         track.Play(Third, Plain.WithLayer(2).WithWrap(Wrap.Clamp).WithSpeed(-1f));
         Assert.False(track.HasFinished(0, First));
-        Assert.True(track.HasFinished(2, Third));
+        Assert.False(track.HasFinished(2, Third));
         track.Step(0.5f);
         Assert.Equal(0.5f, track.NormalizedTime(0, First), 6);
         Assert.False(track.HasFinished(0, First));
@@ -1190,6 +1225,19 @@ public class TransitionPlaybackTests
     static PlayOptions Plain => PlayOptions.Default;
 
     [Fact]
+    public void ReusedKeyCannotChangeTheCommandOrWrap()
+    {
+        var track = new PlaybackTrack(3);
+        Assert.Equal(RequestDecision.Start, track.TransitionPlay(7u, First, .2f, Plain));
+        track.Step(.4f);
+        Assert.Equal(RequestDecision.Misuse, track.TransitionBlend(7u, new[] { First }, new[] { 1f }, .2f, Plain));
+        Assert.Equal(RequestDecision.Misuse, track.TransitionPlay(7u, First, .2f, Plain.WithWrap(Wrap.Clamp)));
+        Assert.Equal(RequestDecision.Misuse, track.TransitionBlend(8u, new[] { First }, Array.Empty<float>(), .2f, Plain));
+        Assert.Equal(.4f, track[0].Phase);
+        Assert.Equal((byte)0, track[0].Synced);
+    }
+
+    [Fact]
     public void LocomotionSwitchPreservesGaitPhaseWithoutRestartingRepeatedCalls()
     {
         var track = new PlaybackTrack(8);
@@ -1493,7 +1541,9 @@ public class PlaybackParityTests
         var largest = 0;
         for (var step = 0; step < 3000; step++)
         {
-            var command = RandomCommand(random, nonFinite);
+            var command = step < 2
+                ? surface => (int)surface.TransitionPlay(100, new ClipIndex(0), 0.3f, PlayOptions.Default)
+                : RandomCommand(random, nonFinite);
             var context = $"seed {seed} step {step}";
             var expectedResult = command(reference);
             Assert.True(reference.Count <= track.Slots.Length, $"{context}: the reference outgrew the test capacity");

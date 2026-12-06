@@ -37,26 +37,49 @@ namespace SA.Tl.ClipSwitcher.Editor
         };
 
         [MenuItem(Menu)]
-        public static void BuildAndOpen() => EditorSceneManager.OpenScene(Build());
+        public static void BuildAndOpen()
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                return;
+            var scene = Build();
+            if (EditorSceneManager.GetActiveScene().path != scene)
+                EditorSceneManager.OpenScene(scene);
+            Debug.Log($"SA: opened '{scene}'.");
+        }
+
+        [MenuItem("Tools/SA/Reset Clip Switcher Assets…")]
+        static void ResetAssets()
+        {
+            var folder = Folder();
+            if (!EditorUtility.DisplayDialog("Reset Clip Switcher Assets",
+                $"Replace '{PrefabFile}' and the edited sequence in '{TimelineFile}' in '{folder}'?",
+                "Reset Assets", "Cancel") || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                return;
+            var prefab = CharacterAt(folder, true, out var clips);
+            MakeTimeline(folder + "/" + TimelineFile, clips, true);
+            Debug.Log("SA: reset the Clip Switcher character prefab and Timeline.", prefab);
+        }
 
         public static string Build()
         {
-            var character = AssetDatabase.LoadAssetAtPath<GameObject>(Models + "Mannequin_F.fbx");
-            var libraries = new[] { "UAL1_Standard.fbx", "UAL2_Standard.fbx" }.Select(file => AssetDatabase.LoadAssetAtPath<GameObject>(Models + file)).ToArray();
-            if (character == null || libraries.Any(library => library == null))
-                throw new InvalidOperationException("The Clip Switcher needs the com.humanoid.clips package. Add it in the Package Manager, then build again.");
-
             var folder = Folder();
-            var prefab = MakeCharacter(character, libraries, folder + "/" + PrefabFile, out var clips);
-            var timeline = MakeTimeline(folder + "/" + TimelineFile, clips);
+            var scene = folder + "/" + SceneFile;
+            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(scene) != null)
+                return scene;
+            var prefab = CharacterAt(folder, false, out var clips);
+            var timeline = MakeTimeline(folder + "/" + TimelineFile, clips, false);
 
-            var objects = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-            var placed = (GameObject)PrefabUtility.InstantiatePrefab(prefab, objects);
-            var director = placed.AddComponent<PlayableDirector>();
-            director.playableAsset = timeline;
-            director.playOnAwake = true;
-            placed.AddComponent<ClipSwitcherAuthoring>().Timeline = timeline;
-            EditorSceneManager.SaveScene(objects, folder + "/" + CharacterSceneFile);
+            var characterScene = folder + "/" + CharacterSceneFile;
+            if (AssetDatabase.LoadAssetAtPath<SceneAsset>(characterScene) == null)
+            {
+                var objects = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var placed = (GameObject)PrefabUtility.InstantiatePrefab(prefab, objects);
+                var director = placed.AddComponent<PlayableDirector>();
+                director.playableAsset = timeline;
+                director.playOnAwake = true;
+                placed.AddComponent<ClipSwitcherAuthoring>().Timeline = timeline;
+                EditorSceneManager.SaveScene(objects, characterScene);
+            }
 
             var main = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
             var camera = Camera.main;
@@ -73,7 +96,6 @@ namespace SA.Tl.ClipSwitcher.Editor
             var panel = ui.AddComponent<ClipSwitcherPanel>();
             foreach (var clip in clips.Where(clip => !clip.name.Contains("TPose")))
                 panel.Choices.Add(new ClipChoice { Name = clip.name, Clip = AnimationClipRefs.Of(clip) });
-            var scene = folder + "/" + SceneFile;
             EditorSceneManager.SaveScene(main, scene);
             AssetDatabase.SaveAssets();
             if (GraphicsSettings.currentRenderPipeline == null)
@@ -81,34 +103,80 @@ namespace SA.Tl.ClipSwitcher.Editor
             return scene;
         }
 
+        static GameObject CharacterAt(string folder, bool reset, out AnimationClip[] clips)
+        {
+            var path = folder + "/" + PrefabFile;
+            var existing = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+            if (existing != null && !reset)
+            {
+                var rig = existing.GetComponentInChildren<RigAuthoring>(true);
+                clips = rig != null ? AnimationDiscovery.Clips(rig).ToArray() : Array.Empty<AnimationClip>();
+                return existing;
+            }
+            var character = AssetDatabase.LoadAssetAtPath<GameObject>(Models + "Mannequin_F.fbx");
+            var libraries = new[] { "UAL1_Standard.fbx", "UAL2_Standard.fbx" }.Select(file => AssetDatabase.LoadAssetAtPath<GameObject>(Models + file)).ToArray();
+            if (character == null || libraries.Any(library => library == null))
+                throw new InvalidOperationException("The Clip Switcher needs the com.humanoid.clips package. Add it in the Package Manager, then build again.");
+            if (existing == null)
+                CheckNewAssetPath(path);
+            return MakeCharacter(character, libraries, path, out clips);
+        }
+
         static GameObject MakeCharacter(GameObject model, GameObject[] libraries, string path, out AnimationClip[] clips)
         {
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
-            PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-            instance.name = "Clip Switcher Character";
-            var rig = CharacterSetup.Configure(instance);
-            rig.AnimationLibraries.AddRange(libraries);
-            rig.InPlace = true;
-            rig.Inertialize = true;
-            clips = AnimationDiscovery.Clips(rig).ToArray();
-            rig.Autoplay = clips.FirstOrDefault(clip => clip.name == "Idle_Loop");
-            var saved = PrefabUtility.SaveAsPrefabAsset(instance, path);
-            UnityEngine.Object.DestroyImmediate(instance);
-            return saved;
+            try
+            {
+                PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+                instance.name = "Clip Switcher Character";
+                var rig = CharacterSetup.Configure(instance);
+                rig.AnimationLibraries.AddRange(libraries);
+                rig.InPlace = true;
+                rig.Inertialize = true;
+                clips = AnimationDiscovery.Clips(rig).ToArray();
+                foreach (var entry in Show)
+                    RequiredClip(clips, entry.clip);
+                rig.Autoplay = RequiredClip(clips, "Idle_Loop");
+                var saved = PrefabUtility.SaveAsPrefabAsset(instance, path);
+                if (saved == null)
+                    throw new InvalidOperationException($"Could not save the Clip Switcher character prefab at '{path}'.");
+                return saved;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(instance);
+            }
         }
 
-        static TimelineAsset MakeTimeline(string path, AnimationClip[] clips)
+        static AnimationClip RequiredClip(AnimationClip[] clips, string name) =>
+            clips.FirstOrDefault(clip => clip.name == name)
+            ?? throw new InvalidOperationException($"The Clip Switcher sequence needs '{name}'. Add it to Rig Authoring > Animation packs.");
+
+        static TimelineAsset MakeTimeline(string path, AnimationClip[] clips, bool reset)
         {
-            AssetDatabase.DeleteAsset(path);
-            var timeline = TlTimelines.CreateAsset();
-            AssetDatabase.CreateAsset(timeline, path);
+            var timeline = AssetDatabase.LoadAssetAtPath<TimelineAsset>(path);
+            if (timeline != null && !reset)
+                return timeline;
+            var sequence = Show.Select(entry => RequiredClip(clips, entry.clip)).ToArray();
+            if (timeline == null)
+            {
+                CheckNewAssetPath(path);
+                timeline = TlTimelines.CreateAsset();
+                AssetDatabase.CreateAsset(timeline, path);
+            }
+            else
+            {
+                Undo.RegisterCompleteObjectUndo(timeline, "Reset Clip Switcher Timeline");
+                foreach (var oldTrack in timeline.GetRootTracks().ToArray())
+                    timeline.DeleteTrack(oldTrack);
+            }
             timeline.durationMode = TimelineAsset.DurationMode.FixedLength;
             timeline.fixedDuration = Show[Show.Length - 1].start + 1.5;
             var track = timeline.CreateTrack<TlTrack>(null, "Clips");
             track.Template = new SA_Tl_PlayClip_TlData();
             for (var i = 0; i < Show.Length; i++)
             {
-                var animation = clips.First(clip => clip.name == Show[i].clip);
+                var animation = sequence[i];
                 var end = i + 1 < Show.Length ? Show[i + 1].start : timeline.fixedDuration;
                 var clip = track.CreateClip<TlClip>();
                 clip.displayName = animation.name;
@@ -131,12 +199,19 @@ namespace SA.Tl.ClipSwitcher.Editor
             var settings = AssetDatabase.LoadAssetAtPath<PanelSettings>(path);
             if (settings != null)
                 return settings;
+            CheckNewAssetPath(path);
             settings = ScriptableObject.CreateInstance<PanelSettings>();
             settings.themeStyleSheet = AssetDatabase.LoadAssetAtPath<ThemeStyleSheet>(folder + "/" + ThemeFile);
             settings.scaleMode = PanelScaleMode.ScaleWithScreenSize;
             settings.referenceResolution = new Vector2Int(1280, 720);
             AssetDatabase.CreateAsset(settings, path);
             return settings;
+        }
+
+        static void CheckNewAssetPath(string path)
+        {
+            if (AssetDatabase.LoadMainAssetAtPath(path) != null || File.Exists(path))
+                throw new InvalidOperationException($"'{path}' is already in use. Move that asset before building the Clip Switcher.");
         }
 
         static string Folder()

@@ -40,6 +40,7 @@ namespace SA.Tl
         public AnimationClipRef Clip;
         public float BlendSeconds;
         public bool Loop;
+        public bool UseSourceLoop;
     }
 
     public struct PlayClipTrack : ITlTrack<PlayClip>
@@ -52,6 +53,7 @@ namespace SA.Tl
             Clip = forward ? clip.Clip : default,
             BlendSeconds = clip.BlendSeconds,
             Loop = clip.End == ClipEnd.Loop || clip.End == ClipEnd.AsClip && clip.Clip.Loops,
+            UseSourceLoop = clip.End == ClipEnd.AsClip,
         };
     }
 
@@ -65,6 +67,7 @@ namespace SA.Tl
             timeline.Clip = request.Clip;
             timeline.BlendSeconds = request.BlendSeconds;
             timeline.Loop = request.Loop;
+            timeline.UseSourceLoop = request.UseSourceLoop;
             timeline.Requests++;
         }
     }
@@ -75,6 +78,7 @@ namespace SA.Tl
         public AnimationClipRef Clip;
         public float BlendSeconds;
         public bool Loop;
+        public bool UseSourceLoop;
         public uint Requests;
         public uint Played;
     }
@@ -87,6 +91,8 @@ namespace SA.Tl
         public uint AssetZ;
         public uint AssetW;
         public long LocalId;
+        public bool Loop;
+        public bool HasLoopMetadata;
 
         public bool Is(in AnimationClipRef clip) =>
             clip.Is(new AnimationClipRef { AssetX = AssetX, AssetY = AssetY, AssetZ = AssetZ, AssetW = AssetW, LocalId = LocalId });

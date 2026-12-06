@@ -1,10 +1,11 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SA.Reactions
 {
     [DisallowMultipleComponent]
     [RequireComponent(typeof(RigAuthoring))]
-    public class RagdollAuthoring : MonoBehaviour
+    public class RagdollAuthoring : MonoBehaviour, IRigClipSource
     {
         public float TotalMass = 70f;
         public float GainScale = 1f;
@@ -21,6 +22,12 @@ namespace SA.Reactions
         [Range(0f, 1f)] public float FlinchWeight = 0.8f;
         [Tooltip("Optional bone overrides. Avatar and bone-name discovery are used for empty entries.")]
         public Transform[] Overrides = new Transform[15];
+
+        public void CollectClips(List<AnimationClip> clips)
+        {
+            if (Flinch != null)
+                clips.Add(Flinch);
+        }
 
         void Reset()
         {

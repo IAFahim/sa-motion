@@ -165,6 +165,6 @@ namespace SA.Animation
 
         ClipState Fresh(ClipIndex clip) =>
             new ClipState { Clip = clip, Layer = options.Layer, Mode = options.Mode, Mask = options.Mask, Synced = synced ? (byte)1 : (byte)0,
-                Phase = synced ? groupPhase : 0f };
+                Phase = synced ? groupPhase : options.Wrap == Wrap.Clamp && options.Speed < 0f ? 1f : 0f };
     }
 }

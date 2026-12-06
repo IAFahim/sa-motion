@@ -127,10 +127,17 @@ namespace SA.Animation
 
     public static class SegmentDecoder
     {
-        public static AnimationError Bind(ReadOnlySpan<TrackDescription> tracks, int samples, ReadOnlySpan<byte> bytes, bool packed, Span<TrackBlock> blocks)
+        public static AnimationError Bind(ReadOnlySpan<TrackDescription> tracks, int samples, ReadOnlySpan<byte> bytes, bool packed, Span<TrackBlock> blocks) =>
+            Bind(tracks, samples, bytes, packed, blocks, false);
+
+        public static AnimationError BindCompact(ReadOnlySpan<TrackDescription> tracks, int samples, ReadOnlySpan<byte> bytes, bool packed, Span<TrackBlock> blocks) =>
+            Bind(tracks, samples, bytes, packed, blocks, true);
+
+        static AnimationError Bind(ReadOnlySpan<TrackDescription> tracks, int samples, ReadOnlySpan<byte> bytes, bool packed, Span<TrackBlock> blocks, bool compact)
         {
-            if (samples < 1 || samples > 17 || tracks.Length == 0 || tracks.Length > 2 * SampleLocator.MaxBones || tracks.Length % 2 != 0 || blocks.Length < tracks.Length)
+            if (samples < 1 || samples > 17 || tracks.Length == 0 || tracks.Length > 2 * SampleLocator.MaxBones || tracks.Length % 2 != 0 || (!compact && blocks.Length < tracks.Length))
                 return AnimationError.InvalidFormat;
+            var nextBlock = 0;
             var cursor = 0;
             for (var i = 0; i < tracks.Length; i++)
             {
@@ -138,7 +145,8 @@ namespace SA.Animation
                     return AnimationError.InvalidFormat;
                 if (tracks[i].Storage != TrackStorage.Dynamic)
                 {
-                    blocks[i] = default;
+                    if (!compact)
+                        blocks[i] = default;
                     continue;
                 }
                 if (!Wire.Fits(bytes.Length, cursor, 8) || bytes[cursor + 1] != 0 || bytes[cursor + 2] != 0 || bytes[cursor + 3] != 0)
@@ -163,34 +171,49 @@ namespace SA.Animation
                 for (var sample = 0; sample < samples; sample++)
                     if (!Read(bytes, block, sample, out _))
                         return AnimationError.CorruptData;
-                blocks[i] = block;
+                var index = compact ? nextBlock++ : i;
+                if (index >= blocks.Length)
+                    return AnimationError.InvalidFormat;
+                blocks[index] = block;
                 cursor += length;
             }
-            return cursor == bytes.Length ? AnimationError.None : AnimationError.CorruptData;
+            return cursor == bytes.Length && (!compact || nextBlock == blocks.Length) ? AnimationError.None : AnimationError.CorruptData;
         }
 
         public static AnimationError Decode(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> segment,
-            int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output)
+            int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output) =>
+            Decode(tracks, blocks, segment, samples, first, second, alpha, familyReference, output, false);
+
+        public static AnimationError DecodeCompact(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> segment,
+            int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output) =>
+            Decode(tracks, blocks, segment, samples, first, second, alpha, familyReference, output, true);
+
+        static AnimationError Decode(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> segment,
+            int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output, bool compact)
         {
-            if (familyReference.Length == 0 || familyReference.Length > SampleLocator.MaxBones || tracks.Length != 2 * familyReference.Length || blocks.Length < tracks.Length
+            if (familyReference.Length == 0 || familyReference.Length > SampleLocator.MaxBones || tracks.Length != 2 * familyReference.Length || (!compact && blocks.Length < tracks.Length)
                 || output.Length < familyReference.Length || samples < 1 || samples > 17 || first < 0 || first >= samples || second < 0 || second >= samples
                 || !Scalar.IsFinite(alpha) || alpha < 0f || alpha > 1f)
                 return AnimationError.InvalidFrame;
             if (familyReference.Overlaps(output))
                 return AnimationError.AliasedBuffers;
+            var nextBlock = 0;
             for (var bone = 0; bone < familyReference.Length; bone++)
             {
-                if (!RigidMath.UnitPose(familyReference[bone]) || !Value(tracks, blocks, segment, bone * 2, first, familyReference[bone], out var p0)
-                    || !Value(tracks, blocks, segment, bone * 2, second, familyReference[bone], out var p1)
-                    || !Value(tracks, blocks, segment, bone * 2 + 1, first, familyReference[bone], out var q0)
-                    || !Value(tracks, blocks, segment, bone * 2 + 1, second, familyReference[bone], out var q1))
+                var positionTrack = bone * 2;
+                var rotationTrack = positionTrack + 1;
+                var positionBlock = compact && tracks[positionTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : positionTrack;
+                var rotationBlock = compact && tracks[rotationTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : rotationTrack;
+                if (!RigidMath.UnitPose(familyReference[bone])
+                    || !Values(tracks, blocks, segment, positionTrack, positionBlock, first, second, familyReference[bone], out var p0, out var p1)
+                    || !Values(tracks, blocks, segment, rotationTrack, rotationBlock, first, second, familyReference[bone], out var q0, out var q1))
                     return AnimationError.CorruptData;
                 var position = p0.Vector + (p1.Vector - p0.Vector) * alpha;
                 if (!position.IsFinite)
                     return AnimationError.CorruptData;
                 output[bone] = new Pose { Position = position, Rotation = PoseMath.Nlerp(q0, q1, alpha), Scale = Float3.One };
             }
-            return AnimationError.None;
+            return !compact || nextBlock == blocks.Length ? AnimationError.None : AnimationError.CorruptData;
         }
 
         public static bool ValidDescription(in TrackDescription track, int index)
@@ -202,23 +225,26 @@ namespace SA.Animation
             return track.Channel == TrackChannel.Position ? track.Constant.Vector.IsFinite && track.Constant.W == 0f : RigidMath.UnitRotation(track.Constant);
         }
 
-        static bool Value(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> bytes, int trackIndex, int sample, in Pose reference, out Quaternion value)
+        static bool Values(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> bytes, int trackIndex, int blockIndex,
+            int first, int second, in Pose reference, out Quaternion a, out Quaternion b)
         {
-            value = default;
+            a = default;
+            b = default;
             ref readonly var track = ref tracks[trackIndex];
             if (!ValidDescription(track, trackIndex))
                 return false;
             if (track.Storage == TrackStorage.Default)
             {
-                value = track.Channel == TrackChannel.Position ? new Quaternion(reference.Position.X, reference.Position.Y, reference.Position.Z, 0f) : reference.Rotation;
+                a = b = track.Channel == TrackChannel.Position ? new Quaternion(reference.Position.X, reference.Position.Y, reference.Position.Z, 0f) : reference.Rotation;
                 return true;
             }
             if (track.Storage == TrackStorage.Constant)
             {
-                value = track.Constant;
+                a = b = track.Constant;
                 return true;
             }
-            return Allowed(track.Channel, blocks[trackIndex].Encoding) && Read(bytes, blocks[trackIndex], sample, out value);
+            return blockIndex < blocks.Length && Allowed(track.Channel, blocks[blockIndex].Encoding)
+                && Read(bytes, blocks[blockIndex], first, out a) && Read(bytes, blocks[blockIndex], second, out b);
         }
 
         static bool Read(ReadOnlySpan<byte> bytes, in TrackBlock block, int sample, out Quaternion value)

@@ -45,7 +45,6 @@ namespace SA.Reactions
             }
             else
                 ragdoll.Strength = math.min(ragdoll.MaxStrength, ragdoll.Strength + ragdoll.RecoverRate * dt);
-            ragdoll.BlendLeft = math.max(0f, ragdoll.BlendLeft - dt);
             manager.SetComponentData(rig, ragdoll);
             var balanced = ragdoll.Mode == RagdollMode.Tracking && manager.HasComponent<BalanceControl>(rig) && manager.GetComponentData<BalanceControl>(rig).Enabled != 0 && manager.GetComponentData<BalanceControl>(rig).Ready != 0;
             var tone = ragdoll.Mode == RagdollMode.Limp ? ragdoll.LimpTone : ragdoll.Strength;
@@ -59,15 +58,22 @@ namespace SA.Reactions
         static void ApplyHits(EntityManager manager, Entity rig, ref Ragdoll ragdoll, NativeArray<RagdollBody> bodies)
         {
             var hits = manager.GetBuffer<RagdollHit>(rig);
+            if (hits.Length == 0)
+                return;
+            using var staged = new NativeArray<PhysicsVelocity>(bodies.Length, Allocator.Temp);
             for (var i = 0; i < hits.Length; i++)
             {
                 var hit = hits[i];
-                if (hit.Role < 0 || hit.Role >= bodies.Length)
+                if (hit.Role < 0 || hit.Role >= bodies.Length
+                    || !math.all(math.isfinite(hit.Impulse)) || !math.all(math.isfinite(hit.Point)))
                     continue;
-                HitReactions.Play(manager, rig);
+                var magnitude = math.length(hit.Impulse);
+                if (!math.isfinite(magnitude))
+                    continue;
                 var totalMass = 0f;
                 for (var role = 0; role < bodies.Length; role++)
                     totalMass += 1f / math.max(1e-6f, manager.GetComponentData<PhysicsMass>(bodies[role].Body).InverseMass);
+                var valid = true;
                 for (var role = 0; role < bodies.Length; role++)
                 {
                     var body = bodies[role].Body;
@@ -84,9 +90,14 @@ namespace SA.Reactions
                             local *= cap / length;
                         velocity.ApplyImpulse(mass, transform.Position, transform.Rotation, local, hit.Point);
                     }
-                    manager.SetComponentData(body, velocity);
+                    staged[role] = velocity;
+                    valid &= math.all(math.isfinite(velocity.Linear)) && math.all(math.isfinite(velocity.Angular));
                 }
-                var magnitude = math.length(hit.Impulse);
+                if (!valid)
+                    continue;
+                for (var role = 0; role < bodies.Length; role++)
+                    manager.SetComponentData(bodies[role].Body, staged[role]);
+                HitReactions.Play(manager, rig);
                 ragdoll.Strength = math.max(0f, ragdoll.Strength - magnitude * ragdoll.StrengthLossPerImpulse);
                 if (magnitude >= ragdoll.LimpImpulse && ragdoll.Mode == RagdollMode.Tracking)
                 {
@@ -130,7 +141,7 @@ namespace SA.Reactions
 
         static void BeginBlend(EntityManager manager, Entity rig, ref Ragdoll ragdoll)
         {
-            if (!manager.HasBuffer<TransitionIntent>(rig) || ragdoll.BlendSeconds <= 0f)
+            if (!manager.HasBuffer<TransitionIntent>(rig) || !manager.HasBuffer<BoneTransition>(rig) || ragdoll.BlendSeconds <= 0f)
                 return;
             var intents = manager.GetBuffer<TransitionIntent>(rig);
             TransitionPlayback.Inertialize(ref intents, ragdoll.BlendSeconds);

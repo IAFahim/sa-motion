@@ -373,7 +373,7 @@ namespace SA.ReactionControl
                         }
                         picked = 1;
                     }
-                    if (picked != 0 && r < edgeVel && dir.LengthSquared > 1e-12f)
+                    if (picked != 0 && dir.LengthSquared > 1e-12f)
                     {
                         output.HasTurn = 1;
                         output.TurnIntent = dir / dir.Length;

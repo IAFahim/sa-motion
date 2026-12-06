@@ -15,7 +15,7 @@ namespace SA.Reactions
         public FixedString128Bytes Diagnostic;
     }
 
-    public struct RagdollRefitTag : IComponentData
+    public struct RagdollRefitTag : ICleanupComponentData
     {
         public BlobAssetReference<Collider> Owned;
     }
@@ -168,8 +168,11 @@ namespace SA.Reactions
                 if (error == RagdollRefitError.None)
                 {
                     CommitBodies(manager, rig, bodies, snapshots, built);
-                    specs = manager.GetBuffer<RagdollRoleSpec>(rig);
-                    CommitJoints(manager, specs, joints, fresh);
+                    if (ragdoll.JointMode != 2)
+                    {
+                        specs = manager.GetBuffer<RagdollRoleSpec>(rig);
+                        CommitJoints(manager, specs, joints, fresh);
+                    }
                     committed = true;
                 }
             }
@@ -382,7 +385,12 @@ namespace SA.Reactions
                 manager.SetComponentData(body, MassFor(built[i], snapshots[i].MassKg));
                 var tag = manager.GetComponentData<RagdollRefitTag>(body);
                 if (tag.Owned.IsCreated)
-                    tag.Owned.Dispose();
+                {
+                    var retired = manager.CreateEntity(typeof(RagdollRefitTag));
+                    manager.SetComponentData(retired, tag);
+                    manager.DestroyEntity(retired);
+                    bodies = manager.GetBuffer<RagdollBody>(rig);
+                }
                 tag.Owned = built[i];
                 built[i] = default;
                 manager.SetComponentData(body, tag);

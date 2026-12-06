@@ -11,6 +11,11 @@ namespace SA.Reactions.Editor
     {
         public override void Bake(RagdollAuthoring authoring)
         {
+            if (!math.isfinite(authoring.TotalMass) || authoring.TotalMass <= 0f)
+            {
+                Debug.LogError("SA: set Ragdoll Authoring > Total Mass to a finite value above 0 kg.", authoring);
+                return;
+            }
             var animator = GetComponentInChildren<Animator>();
             if (animator != null && animator.avatar != null)
                 DependsOn(animator.avatar);

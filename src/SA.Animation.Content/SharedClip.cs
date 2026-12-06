@@ -46,13 +46,14 @@ namespace SA.Animation.Content
             if (familyReference.Length != BoneCount || frame.Segment >= Segments.Length)
                 return AnimationError.InvalidFrame;
             var segment = Segments[frame.Segment];
-            return SegmentDecoder.Decode(Tracks, segment.Blocks, segment.Bytes, segment.SampleCount,
+            return SegmentDecoder.DecodeCompact(Tracks, segment.Blocks, segment.Bytes, segment.SampleCount,
                 frame.First - segment.FirstSample, frame.Second - segment.FirstSample, frame.Alpha, familyReference, output);
         }
     }
 
     public static class SharedClipReader
     {
+        const long MaxDecodedBytes = 256L * 1024 * 1024;
         public static AnimationError Load(ReadOnlySpan<byte> bytes, AssetId expectedFamily, ReadOnlySpan<Pose> familyReference, out SharedClip? clip)
         {
             clip = null;
@@ -90,6 +91,7 @@ namespace SA.Animation.Content
                 || !Required(chunks, SacaContainer.Root, samples, 28, out var rootChunk))
                 return AnimationError.InvalidFormat;
             var tracks = new TrackDescription[2 * bones];
+            var dynamicCount = 0;
             for (var i = 0; i < tracks.Length; i++)
             {
                 var record = bytes.Slice(trackChunk.Offset + i * 32, 32);
@@ -97,7 +99,14 @@ namespace SA.Animation.Content
                 if (!SegmentDecoder.ValidDescription(track, i) || !ContentWire.Zero(record.Slice(20)) || (i < 2 && track.Storage != TrackStorage.Default))
                     return AnimationError.InvalidFormat;
                 tracks[i] = track;
+                if (track.Storage == TrackStorage.Dynamic)
+                    dynamicCount++;
             }
+            var hasContacts = SacaContainer.Find(chunks, SacaContainer.Contacts, out var contactChunk);
+            var decodedBytes = dataChunk.Length + 24L * tracks.Length + 40L * bones
+                + (hasContacts ? 44L : 28L) * samples + (80L + 32L * dynamicCount) * segmentCount;
+            if (decodedBytes > MaxDecodedBytes)
+                return AnimationError.BudgetExceeded;
             var root = new RigidPose[samples];
             for (var i = 0; i < root.Length; i++)
             {
@@ -124,7 +133,7 @@ namespace SA.Animation.Content
                 }
             }
             var contacts = Array.Empty<float>();
-            if (SacaContainer.Find(chunks, SacaContainer.Contacts, out var contactChunk))
+            if (hasContacts)
             {
                 if (contactChunk.Count != samples || contactChunk.Stride != 16)
                     return AnimationError.InvalidFormat;
@@ -152,8 +161,8 @@ namespace SA.Animation.Content
                 var segmentBytes = bytes.Slice(dataChunk.Offset + (int)offset, (int)length);
                 if (AnimationCrc32.Of(segmentBytes) != crc)
                     return AnimationError.CorruptData;
-                var blocks = new TrackBlock[tracks.Length];
-                error = SegmentDecoder.Bind(tracks, (int)frames, segmentBytes, codec == 1, blocks);
+                var blocks = dynamicCount == 0 ? Array.Empty<TrackBlock>() : new TrackBlock[dynamicCount];
+                error = SegmentDecoder.BindCompact(tracks, (int)frames, segmentBytes, codec == 1, blocks);
                 if (error != AnimationError.None)
                     return error;
                 segments[i] = new LoadedSegment((int)first, (int)frames, segmentBytes.ToArray(), blocks);

@@ -28,6 +28,8 @@ namespace SA.Reactions
             var mask = MaskId.Full;
             if (manager.HasBuffer<MaskAsset>(rig))
                 mask = Names.Mask(manager.GetBuffer<MaskAsset>(rig, true), new FixedString64Bytes("UpperBody"));
+            if (mask.IsNone)
+                return false;
             var states = manager.GetBuffer<ClipState>(rig);
             Playback.CrossFade(ref states, clip, reaction.FadeSeconds,
                 PlayOptions.Default.WithLayer(reaction.Layer).WithMask(mask).WithWrap(Wrap.Clamp).WithRestart(true));

@@ -15,15 +15,35 @@ namespace SA.Reactions
             var manager = state.EntityManager;
             var dt = SystemAPI.Time.DeltaTime;
             using var rigs = new NativeList<Entity>(Allocator.Temp);
-            foreach (var (ragdoll, entity) in SystemAPI.Query<RefRO<Ragdoll>>().WithEntityAccess())
+            foreach (var (ragdoll, entity) in SystemAPI.Query<RefRW<Ragdoll>>().WithEntityAccess())
             {
+                var active = ragdoll.ValueRO.Spawned == 1;
+                var left = ragdoll.ValueRO.BlendLeft;
+                if (active && left > 0f)
+                {
+                    left = RecoveryLeft(manager, entity, left);
+                    ragdoll.ValueRW.BlendLeft = left;
+                }
+                var blending = left > 0f;
                 if (manager.HasComponent<ExternalPoseControl>(entity))
-                    manager.SetComponentEnabled<ExternalPoseControl>(entity, ragdoll.ValueRO.Spawned == 1 && ragdoll.ValueRO.BlendLeft <= 0f);
-                if (ragdoll.ValueRO.Spawned == 1 && ragdoll.ValueRO.BlendLeft <= 0f)
+                    manager.SetComponentEnabled<ExternalPoseControl>(entity, active && !blending);
+                if (active && !blending)
                     rigs.Add(entity);
             }
             foreach (var rig in rigs)
                 WriteBack(manager, rig, dt);
+        }
+
+        static float RecoveryLeft(EntityManager manager, Entity rig, float pending)
+        {
+            if (manager.HasBuffer<TransitionIntent>(rig)
+                && Inertial.AnyPending(manager.GetBuffer<TransitionIntent>(rig, true).AsNativeArray().AsReadOnlySpan()))
+                return pending;
+            var left = 0f;
+            if (manager.HasBuffer<BoneTransition>(rig))
+                foreach (var transition in manager.GetBuffer<BoneTransition>(rig, true))
+                    left = math.max(left, Inertial.Length(transition.Offset) - transition.Elapsed);
+            return left;
         }
 
         static void WriteBack(EntityManager manager, Entity rig, float dt)
