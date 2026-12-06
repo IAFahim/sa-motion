@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using SA.Animation.Content;
 using SA.Motion.Numerics;
@@ -126,6 +128,23 @@ public class SharedCodecTests
         }
     }
 
+    [Theory]
+    [InlineData(.4001f, .3999f, 36.1701f)]
+    [InlineData(.4f, .4f, 36.1484f)]
+    [InlineData(.3999f, .4001f, -36.1701f)]
+    public void OverrideRotationCrossoverUsesTheLargestWeightThenLowestClipIndex(float first, float second, float degrees)
+    {
+        var a = Rotated(80f);
+        var b = Rotated(-80f);
+        var halfTurn = new Pose { Rotation = new Quaternion(0, 0, 1, 0), Scale = Float3.One };
+        var members = new[] { Member(0, first), Member(1, second), Member(2, .2f) };
+        var pose = Blend(members, [a, b, halfTurn]);
+        var angle = 2f * MathF.Atan2(pose.Rotation.Z, pose.Rotation.W) * (180f / MathF.PI);
+        Assert.InRange(angle, degrees - .001f, degrees + .001f);
+        var reordered = Blend([members[2], members[1], members[0]], [halfTurn, b, a]);
+        Assert.True(MemoryMarshal.AsBytes(new[] { pose }.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(new[] { reordered }.AsSpan())));
+    }
+
     [Fact]
     public void LargeOverrideLayerIsBitStableAndAllocationFreeAfterWarmup()
     {
@@ -137,17 +156,24 @@ public class SharedCodecTests
         var layers = new[] { new LayerInput(0, ClipMode.Override, 0, count) };
         var expected = new Pose[bones];
         var actual = new Pose[bones];
+        Span<int> orderScratch = stackalloc int[count];
         for (var i = 0; i < count; i++)
         {
             contributions[i] = Member((uint)i, .125f);
             for (var bone = 0; bone < bones; bone++)
             {
-                var pose = Rotated((i + bone) % 33);
+                var pose = Pose.Identity;
+                pose.Rotation = new Quaternion(0f, 0f, (i + bone) % 3 == 0 ? .6f : -.6f, .8f);
                 pose.Position.X = (i % 3 == 0 ? 1e7f : i * .0125f) + bone;
                 decoded[i * bones + bone] = pose;
             }
         }
-        Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, expected));
+        Assert.Equal(AnimationError.CapacityExceeded, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual));
+        Assert.Equal(AnimationError.CapacityExceeded, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual, orderScratch[..^1]));
+        Assert.Equal(default, actual[0]);
+        Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, expected, orderScratch));
+        var round2Hash = Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(expected.AsSpan())));
+        Assert.Equal("09DB90BC1A4DC03DE654C48486C13DCDEB4B1A0AAA7C46D8106BF6D5C168E270", round2Hash);
         Array.Reverse(contributions);
         for (var i = 0; i < count / 2; i++)
             for (var bone = 0; bone < bones; bone++)
@@ -157,12 +183,11 @@ public class SharedCodecTests
                 (decoded[a], decoded[b]) = (decoded[b], decoded[a]);
             }
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var error = CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual);
+        var error = CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual, orderScratch);
         var after = GC.GetAllocatedBytesForCurrentThread();
         Assert.Equal(AnimationError.None, error);
         Assert.Equal(before, after);
-        Assert.True(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())));
+        Assert.True(MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(actual.AsSpan())));
     }
 
     static ClipContribution Member(uint index, float weight) => new(new ClipHandle(index, 1), 0, weight);

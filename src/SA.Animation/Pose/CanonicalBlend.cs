@@ -1,13 +1,21 @@
 using System;
-using System.Buffers;
 using SA.Motion.Numerics;
 
 namespace SA.Animation
 {
     public static class CanonicalBlend
     {
+        const int StackCapacity = 64;
+
         public static AnimationError Evaluate(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
             ReadOnlySpan<Pose> additiveReferences, ReadOnlySpan<float> masks, ReadOnlySpan<Pose> familyReference, Span<Pose> output)
+        {
+            Span<int> order = stackalloc int[contributions.Length <= StackCapacity ? contributions.Length : 0];
+            return Evaluate(contributions, layers, decoded, additiveReferences, masks, familyReference, output, order);
+        }
+
+        public static AnimationError Evaluate(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
+            ReadOnlySpan<Pose> additiveReferences, ReadOnlySpan<float> masks, ReadOnlySpan<Pose> familyReference, Span<Pose> output, Span<int> orderScratch)
         {
             var count = familyReference.Length;
             if (count <= 0 || count > SampleLocator.MaxBones || output.Length < count || decoded.Length != (long)count * contributions.Length)
@@ -16,6 +24,7 @@ namespace SA.Animation
                 return AnimationError.AliasedBuffers;
             var error = TimelineInput.Validate(contributions, layers);
             if (error != AnimationError.None) return error;
+            if (orderScratch.Length < contributions.Length) return AnimationError.CapacityExceeded;
             for (var i = 0; i < count; i++) if (!RigidMath.UnitPose(familyReference[i])) return AnimationError.InvalidFrame;
             for (var i = 0; i < decoded.Length; i++) if (!RigidMath.UnitPose(decoded[i])) return AnimationError.InvalidFrame;
             for (var i = 0; i < masks.Length; i++) if (!Scalar.IsFinite(masks[i]) || masks[i] < 0 || masks[i] > 1) return AnimationError.InvalidFrame;
@@ -29,21 +38,10 @@ namespace SA.Animation
                         if ((long)(j + 1) * count > additiveReferences.Length) return AnimationError.InvalidFrame;
                         for (var b = 0; b < count; b++) if (!RigidMath.UnitPose(additiveReferences[j * count + b])) return AnimationError.InvalidFrame;
                     }
-            int[]? rented = null;
-            Span<int> order = contributions.Length <= 64 ? stackalloc int[contributions.Length] :
-                (rented = ArrayPool<int>.Shared.Rent(contributions.Length)).AsSpan(0, contributions.Length);
-            try
-            {
-                foreach (var layer in layers)
-                    if (layer.Mode == ClipMode.Override)
-                        Order(order.Slice(layer.First, layer.Count), layer.First, contributions, decoded, count);
-                return Blend(contributions, layers, decoded, additiveReferences, masks, familyReference, output, order);
-            }
-            finally
-            {
-                if (rented != null)
-                    ArrayPool<int>.Shared.Return(rented);
-            }
+            foreach (var layer in layers)
+                if (layer.Mode == ClipMode.Override)
+                    Order(orderScratch.Slice(layer.First, layer.Count), layer.First, contributions, decoded, count);
+            return Blend(contributions, layers, decoded, additiveReferences, masks, familyReference, output, orderScratch);
         }
 
         static AnimationError Blend(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,

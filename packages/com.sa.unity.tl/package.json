@@ -1,13 +1,13 @@
 {
   "name": "com.sa.unity.tl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "displayName": "SA Timeline Clips",
   "description": "A Tl timeline clip that plays an SA animation clip: drag a clip onto the clip's Clip field, and the character switches to it when the clip starts.",
   "unity": "7000.0",
   "license": "MIT",
   "dependencies": {
-    "com.sa.unity": "0.3.0",
-    "com.sa.motion.unity": "0.1.0",
+    "com.sa.unity": "0.3.9",
+    "com.sa.motion.unity": "0.1.1",
     "com.tl.unity": "0.3.0-preview.2"
   },
   "samples": [

@@ -9,14 +9,28 @@ namespace SA.Animation
         readonly bool cycleWeighted;
         float weighted;
         float weights;
-        float plain;
-        int members;
-        float weightedCycles;
-        float movingWeights;
-        float cycles;
-        int movingMembers;
-        bool forward;
-        bool reverse;
+        Direction forward;
+        Direction reverse;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Direction
+        {
+            public float Weight;
+            float weightedCycles;
+            float cycles;
+            int members;
+
+            public void Add(float rate, float weight)
+            {
+                Weight += weight;
+                weightedCycles += weight / rate;
+                cycles += 1f / rate;
+                members++;
+            }
+
+            public float Value() => weightedCycles != 0f ? Weight / weightedCycles
+                : members > 0 && cycles != 0f ? members / cycles : 0f;
+        }
 
         public SynchronizedRate(bool cycleWeighted)
         {
@@ -26,29 +40,28 @@ namespace SA.Animation
 
         public void Add(float rate, float weight)
         {
-            weighted += weight * rate;
-            weights += weight;
-            plain += rate;
-            members++;
-            if (!cycleWeighted || rate == 0f)
+            if (!(weight > 0f))
                 return;
-            forward |= rate > 0f;
-            reverse |= rate < 0f;
-            weightedCycles += weight / rate;
-            movingWeights += weight;
-            cycles += 1f / rate;
-            movingMembers++;
+            if (!cycleWeighted)
+            {
+                weighted += weight * rate;
+                weights += weight;
+            }
+            else if (rate > 0f)
+                forward.Add(rate, weight);
+            else if (rate < 0f)
+                reverse.Add(rate, weight);
         }
 
         public float Value()
         {
-            if (cycleWeighted && !(forward && reverse))
-            {
-                if (movingWeights > 0f && weightedCycles != 0f)
-                    return Scalar.Finite(movingWeights / weightedCycles);
-                return movingMembers > 0 && cycles != 0f ? Scalar.Finite(movingMembers / cycles) : 0f;
-            }
-            return Scalar.Finite(weights > 0f ? weighted / weights : members > 0 ? plain / members : 0f);
+            if (!cycleWeighted)
+                return Scalar.Finite(weights > 0f ? weighted / weights : 0f);
+            if (reverse.Weight == 0f)
+                return Scalar.Finite(forward.Value());
+            if (forward.Weight == 0f)
+                return Scalar.Finite(reverse.Value());
+            return Scalar.Finite((forward.Weight * forward.Value() + reverse.Weight * reverse.Value()) / (forward.Weight + reverse.Weight));
         }
     }
 }

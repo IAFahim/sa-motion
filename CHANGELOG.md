@@ -1,6 +1,10 @@
 Unreleased
 ----------
 
+- Synced playback ignores zero effective weights and blends the cycle-weighted forward and reverse rates as their weights change.
+- Canonical override evaluation uses caller-owned ordering scratch for large layers. Packed clip decoding and transition requests handle malformed data and interrupted blends more reliably.
+- The Unity bridge now owns the shared clip-source contract. Timeline clip binding, IK scheduling, and ragdoll setup and refitting include fixes in their matching package releases.
+
 - Frames, inertia conversions and a bounded quaternion drive (`SA.Motion.Mechanics`).
 - Humanoid role contract, role mapping and a cited anthropometric profile (`SA.Humanoid`).
 - Idempotent transition request logic; finished-transition early-out; totality guards.
