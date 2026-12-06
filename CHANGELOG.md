@@ -1,6 +1,10 @@
 Unreleased
 ----------
 
+- SA Motion Unity Bridge 0.1.2 adds compact flat clip storage and span-only segment sampling for Burst jobs. Packed reads preserve the existing clip bytes and sampled poses.
+- Shape and family descriptors check out with LF on all platforms.
+- SA Timeline Clips 0.1.2, SA IK 0.1.2 and SA Reactions 0.2.2 require SA 0.4.0 and SA Motion Unity Bridge 0.1.2. SA Reactions also requires SA IK 0.1.2.
+
 - Synced playback ignores zero effective weights and blends the cycle-weighted forward and reverse rates as their weights change.
 - Canonical override evaluation uses caller-owned ordering scratch for large layers. Packed clip decoding and transition requests handle malformed data and interrupted blends more reliably.
 - The Unity bridge now owns the shared clip-source contract. Timeline clip binding, IK scheduling, and ragdoll setup and refitting include fixes in their matching package releases.

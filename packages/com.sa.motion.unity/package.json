@@ -1,6 +1,6 @@
 {
   "name": "com.sa.motion.unity",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "displayName": "SA Motion Unity Bridge",
   "description": "Thin Unity bridge for the engine-independent SA.Motion managed assembly.",
   "unity": "7000.0",
