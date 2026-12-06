@@ -43,7 +43,7 @@ Canonical blend rejects ordering scratch that overlaps any input or the output w
 
 The synchronized mixed-direction rate uses the original float calculation when its weighted sum and total weight are finite. It retries the combination in double on overflow. The three unit-weight clips at rates +2e38, −2e38 and +2e38 produce approximately 6.67e37. The timed crossfade and same-direction cases continue to compare the rate and phase bit for bit.
 
-Canonical extraction normalizes the output path to NFC and applies the Unicode 17.0.0 default full case fold before comparing keys ordinally. The Unity collision test covers Straße and STRASSE, ligature expansion, normalization order and a supplementary-plane pair.
+Canonical extraction keeps NFC plus ordinal case-insensitive keys, which is what NTFS and APFS compare; a full Unicode case fold (Straße = STRASSE) would refuse names those file systems keep apart.
 
 The Release solution build completed before and after with zero warnings and errors. `eng/verify.sh --no-unity` reached 12 VSTest socket permission errors in each run, so the test assemblies were also run with the in-process xUnit harness. The portable changes pass the source rules check.
 
