@@ -154,6 +154,40 @@ public class SegmentSamplingTests
     }
 
     [Fact]
+    public void OutputCannotOverlapAnyLayoutInput()
+    {
+        var flat = Load(35, true, false);
+        var reference = SharedCodecTests.Reference();
+        AssertAliased(flat.Clip.Tracks, (input, output) =>
+            SegmentSampling.Sample(1, 35, false, 0, input, flat.Segments, flat.Blocks, flat.Bytes, reference, output));
+        AssertAliased(flat.Segments.AsSpan(), (input, output) =>
+            SegmentSampling.Sample(1, 35, false, 0, flat.Clip.Tracks, input, flat.Blocks, flat.Bytes, reference, output));
+        AssertAliased(flat.Blocks.AsSpan(), (input, output) =>
+            SegmentSampling.Sample(1, 35, false, 0, flat.Clip.Tracks, flat.Segments, input, flat.Bytes, reference, output));
+        AssertAliased(flat.Bytes.AsSpan(), (input, output) =>
+            SegmentSampling.Sample(1, 35, false, 0, flat.Clip.Tracks, flat.Segments, flat.Blocks, input, reference, output));
+        AssertAliased(reference.AsSpan(), (input, output) => Sample(flat, 0, input, output));
+    }
+
+    delegate AnimationError SampleAliased<T>(ReadOnlySpan<T> input, Span<Pose> output);
+
+    static void AssertAliased<T>(ReadOnlySpan<T> source, SampleAliased<T> sample) where T : unmanaged
+    {
+        var bytes = MemoryMarshal.AsBytes(source);
+        var outputOffset = bytes.Length - 1;
+        var outputLength = MemoryMarshal.AsBytes(new Pose[4].AsSpan()).Length;
+        var arena = new byte[bytes.Length + outputLength];
+        bytes.CopyTo(arena);
+        var before = (byte[])arena.Clone();
+        var input = MemoryMarshal.Cast<byte, T>(arena.AsSpan(0, bytes.Length));
+        var output = MemoryMarshal.Cast<byte, Pose>(arena.AsSpan(outputOffset, outputLength));
+        Assert.Equal(AnimationError.AliasedBuffers, sample(input, output));
+        Assert.Equal(before, arena);
+        var disjoint = MemoryMarshal.Cast<byte, Pose>(arena.AsSpan(bytes.Length, outputLength));
+        Assert.Equal(AnimationError.None, sample(input, disjoint));
+    }
+
+    [Fact]
     public void ManyCharactersSampleOneStorageInParallelWithTheSameBits()
     {
         var flat = Load(100, true, true);

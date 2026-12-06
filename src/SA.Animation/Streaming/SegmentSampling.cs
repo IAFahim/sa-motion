@@ -36,6 +36,11 @@ namespace SA.Animation
                 return error;
             if (tracks.Length == 0 || familyReference.Length > SampleLocator.MaxBones || tracks.Length != 2 * familyReference.Length || window.Segment >= segments.Length)
                 return AnimationError.InvalidFrame;
+            ReadOnlySpan<byte> outputBytes = MemoryMarshal.AsBytes(output);
+            if (outputBytes.Overlaps(MemoryMarshal.AsBytes(tracks)) || outputBytes.Overlaps(MemoryMarshal.AsBytes(segments))
+                || outputBytes.Overlaps(MemoryMarshal.AsBytes(blocks)) || outputBytes.Overlaps(bytes)
+                || outputBytes.Overlaps(MemoryMarshal.AsBytes(familyReference)))
+                return AnimationError.AliasedBuffers;
             ref readonly var segment = ref segments[window.Segment];
             var firstSample = window.Segment * SampleLocator.SegmentIntervals;
             if (segment.FirstSample != firstSample || segment.SampleCount != Math.Min(SampleLocator.SegmentIntervals + 1, samples - firstSample)
