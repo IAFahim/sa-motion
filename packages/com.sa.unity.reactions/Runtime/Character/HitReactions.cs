@@ -27,9 +27,13 @@ namespace SA.Reactions
                 return false;
             var mask = MaskId.Full;
             if (manager.HasBuffer<MaskAsset>(rig))
-                mask = Names.Mask(manager.GetBuffer<MaskAsset>(rig, true), new FixedString64Bytes("UpperBody"));
-            if (mask.IsNone)
-                return false;
+            {
+                var masks = manager.GetBuffer<MaskAsset>(rig, true).AsNativeArray().AsReadOnlySpan();
+                var upperBody = Names.Hash(new FixedString64Bytes("UpperBody"));
+                mask = Names.Mask(masks, upperBody);
+                if (mask.Index >= masks.Length || !masks[mask.Index].Value.IsCreated || masks[mask.Index].Value.Value.NameHash != upperBody)
+                    return false;
+            }
             var states = manager.GetBuffer<ClipState>(rig);
             Playback.CrossFade(ref states, clip, reaction.FadeSeconds,
                 PlayOptions.Default.WithLayer(reaction.Layer).WithMask(mask).WithWrap(Wrap.Clamp).WithRestart(true));

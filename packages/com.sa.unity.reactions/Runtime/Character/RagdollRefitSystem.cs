@@ -126,11 +126,25 @@ namespace SA.Reactions
         public void OnUpdate(ref SystemState state)
         {
             var manager = state.EntityManager;
-            using var commands = new EntityCommandBuffer(Allocator.Temp);
-            foreach (var (owner, entity) in SystemAPI.Query<RefRO<RagdollOwner>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludeDisabledEntities))
-                if (!manager.HasComponent<Ragdoll>(owner.ValueRO.Rig))
+            var commands = default(EntityCommandBuffer);
+            try
+            {
+                foreach (var (owner, entity) in SystemAPI.Query<RefRO<RagdollOwner>>().WithEntityAccess().WithOptions(EntityQueryOptions.IncludeDisabledEntities))
+                {
+                    if (manager.HasComponent<Ragdoll>(owner.ValueRO.Rig))
+                        continue;
+                    if (!commands.IsCreated)
+                        commands = new EntityCommandBuffer(Allocator.Temp);
                     commands.DestroyEntity(entity);
-            commands.Playback(manager);
+                }
+                if (commands.IsCreated)
+                    commands.Playback(manager);
+            }
+            finally
+            {
+                if (commands.IsCreated)
+                    commands.Dispose();
+            }
         }
     }
 

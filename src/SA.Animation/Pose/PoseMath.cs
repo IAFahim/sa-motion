@@ -50,21 +50,24 @@ namespace SA.Animation
         public static PoseSum Add(in PoseSum sum, in Pose pose, float weight)
         {
             var w = Scalar.Finite(weight);
-            var rotation = pose.Rotation;
-            if (rotation.W < 0f || (rotation.W == 0f && (rotation.Z < 0f
-                || (rotation.Z == 0f && (rotation.Y < 0f || (rotation.Y == 0f && rotation.X < 0f))))))
-                rotation = -rotation;
+            var anchor = sum.Weight > 0f ? sum.Rotation : pose.Rotation;
             return new PoseSum
             {
                 Position = Finite(sum.Position + pose.Position * w, Float3.Zero),
-                Rotation = Finite(new Quaternion(
-                    sum.Rotation.X + rotation.X * w,
-                    sum.Rotation.Y + rotation.Y * w,
-                    sum.Rotation.Z + rotation.Z * w,
-                    sum.Rotation.W + rotation.W * w), default),
+                Rotation = Finite(AddRotation(sum.Rotation, pose.Rotation, w, anchor), default),
                 Scale = Finite(sum.Scale + pose.Scale * w, Float3.Zero),
                 Weight = Scalar.Finite(sum.Weight + w)
             };
+        }
+
+        internal static Quaternion AddRotation(Quaternion sum, Quaternion sample, float weight, Quaternion anchor)
+        {
+            var rotation = Quaternion.Dot(sample, anchor) < 0f ? -sample : sample;
+            return new Quaternion(
+                sum.X + rotation.X * weight,
+                sum.Y + rotation.Y * weight,
+                sum.Z + rotation.Z * weight,
+                sum.W + rotation.W * weight);
         }
 
         public static Pose Mean(in PoseSum sum)

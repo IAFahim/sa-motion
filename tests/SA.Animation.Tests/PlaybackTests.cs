@@ -159,7 +159,11 @@ internal sealed class PlaybackReference : IPlaybackSurface
     float SyncedRate(ClipState[] view, byte layer)
     {
         float weighted = 0f, weights = 0f, plain = 0f;
+        float cycleWeight = 0f, cycleSum = 0f, movingWeight = 0f;
         var count = 0;
+        var moving = 0;
+        var forward = false;
+        var reverse = false;
         for (var i = 0; i < view.Length; i++)
         {
             var state = view[i];
@@ -167,14 +171,22 @@ internal sealed class PlaybackReference : IPlaybackSurface
                 continue;
             var rate = Rate(state);
             var weight = Math.Max(0f, state.Weight * state.Fade);
+            weighted += weight * rate;
+            weights += weight;
+            plain += rate;
+            count++;
             if (rate == 0f)
                 continue;
-            weighted += weight / rate;
-            weights += weight;
-            plain += 1f / rate;
-            count++;
+            forward |= rate > 0f;
+            reverse |= rate < 0f;
+            cycleWeight += weight / rate;
+            cycleSum += 1f / rate;
+            movingWeight += weight;
+            moving++;
         }
-        return weights > 0f && weighted != 0f ? weights / weighted : count > 0 && plain != 0f ? count / plain : 0f;
+        if (forward && reverse)
+            return weights > 0f ? weighted / weights : plain / count;
+        return movingWeight > 0f && cycleWeight != 0f ? movingWeight / cycleWeight : moving > 0 && cycleSum != 0f ? moving / cycleSum : 0f;
     }
 
     public void Step(float deltaTime)
@@ -406,6 +418,33 @@ public class PlaybackTests
         Playback.Step(states, ref count, new[] { 1f, 3f }, 1f);
         Assert.Equal(PlaybackChecks.Bits(.5f), PlaybackChecks.Bits(states[0].Phase));
         Assert.Equal(PlaybackChecks.Bits(states[0].Phase), PlaybackChecks.Bits(states[1].Phase));
+    }
+
+    [Fact]
+    public void TimedForwardToReverseSyncMatchesThePreviousPhaseRateBitForBit()
+    {
+        Span<ClipState> states = stackalloc ClipState[2];
+        var count = 0;
+        float[] durations = [1f, 1f];
+        Playback.Blend(states, ref count, [First], [1f], 0f, Plain);
+        Playback.Step(states, ref count, durations, .25f);
+        Playback.Blend(states, ref count, [Second], [1f], 1f, Plain.WithSpeed(-2f));
+        Assert.Equal(2, count);
+        const float dt = 1f / 120f;
+        while (count == 2)
+        {
+            var forward = states[0].Weight * states[0].Fade;
+            var reverse = states[1].Weight * states[1].Fade;
+            var oldRate = (forward * 1f + reverse * -2f) / (forward + reverse);
+            Assert.InRange(oldRate, -2f, 1f);
+            Assert.Equal(PlaybackChecks.Bits(oldRate), PlaybackChecks.Bits(Playback.SyncedRate(durations, states, count, 0)));
+            var phase = Phase.Wrapped(states[0].Phase + oldRate * dt, Wrap.Loop);
+            Playback.Step(states, ref count, durations, dt);
+            Assert.Equal(PlaybackChecks.Bits(phase), PlaybackChecks.Bits(states[0].Phase));
+            if (count == 2)
+                Assert.Equal(PlaybackChecks.Bits(phase), PlaybackChecks.Bits(states[1].Phase));
+        }
+        Assert.Equal(PlaybackChecks.Bits(-2f), PlaybackChecks.Bits(Playback.SyncedRate(durations, states, count, 0)));
     }
 
     [Fact]

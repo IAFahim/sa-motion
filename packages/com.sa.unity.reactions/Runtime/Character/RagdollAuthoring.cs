@@ -5,7 +5,7 @@ namespace SA.Reactions
 {
     [DisallowMultipleComponent]
     [RequireComponent(typeof(RigAuthoring))]
-    public class RagdollAuthoring : MonoBehaviour, IRigClipSource
+    public class RagdollAuthoring : MonoBehaviour, IMotionClips, IRigClipSource
     {
         public float TotalMass = 70f;
         public float GainScale = 1f;

@@ -33,7 +33,8 @@ namespace SA.Reactions
                     return;
             using var boneBuffer = manager.GetBuffer<BoneEntity>(rig).ToNativeArray(Allocator.Temp);
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
-            using var bodies = new NativeArray<Entity>(Roles.Count, Allocator.Temp);
+            using var ownedBodies = new NativeArray<Entity>(Roles.Count, Allocator.Temp);
+            var bodies = ownedBodies;
             using var boneIndices = new NativeArray<int>(specs.Length, Allocator.Temp);
             if (!ValidateSpecs(manager, specs, boneBuffer, boneIndices, out var error))
             {

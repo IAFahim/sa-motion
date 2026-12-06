@@ -87,16 +87,98 @@ public class SharedCodecTests
     [Fact]
     public void OverrideBlendUsesOneHemisphereForAllItsSamples()
     {
-        var angle = 140f * MathF.PI / 180f;
         var front = Pose.Identity;
-        var a = Pose.Identity;
-        var b = Pose.Identity;
-        a.Rotation = Quaternion.AxisAngle(new Float3(0, 0, 1), angle);
-        b.Rotation = Quaternion.AxisAngle(new Float3(0, 0, 1), -angle);
-        var expected = PoseMath.Mean(PoseMath.Add(PoseMath.Add(PoseMath.Add(default, front, 1f), a, 1f), b, 1f));
-        var swapped = PoseMath.Mean(PoseMath.Add(PoseMath.Add(PoseMath.Add(default, front, 1f), b, 1f), a, 1f));
+        var a = Rotated(140f);
+        var b = Rotated(-140f);
+        var expected = Blend([Member(0, 1f), Member(1, 1f), Member(2, 1f)], [front, a, b]);
+        var swapped = Blend([Member(0, 1f), Member(2, 1f), Member(1, 1f)], [front, b, a]);
         Assert.Equal(expected.Rotation, swapped.Rotation);
         Assert.Equal(Quaternion.Identity, expected.Rotation);
+    }
+
+    [Fact]
+    public void OverrideBlendCrossesTheHalfTurnSeam()
+    {
+        var a = Rotated(179f);
+        var b = Rotated(-179f);
+        var canonical = Blend([Member(0, .5f), Member(1, .5f)], [a, b]);
+        var streaming = PoseMath.Mean(PoseMath.Add(PoseMath.Add(default, a, .5f), b, .5f));
+        var halfTurn = new Quaternion(0, 0, 1, 0);
+        Assert.Equal(halfTurn, canonical.Rotation);
+        Assert.Equal(halfTurn, streaming.Rotation);
+    }
+
+    [Fact]
+    public void OverrideAnchorFollowsTheWeightAfterMasking()
+    {
+        var a = Rotated(80f);
+        var b = Rotated(-80f);
+        var lowIndex = new Pose { Rotation = new Quaternion(0, 0, 1, 0), Scale = Float3.One };
+        ClipContribution[] members = [new(new ClipHandle(0, 1), 0, 1f, maskIndex: 0), Member(1, .5f), Member(2, .5f)];
+        Pose[] decoded = [lowIndex, a, b];
+        var original = Blend(members[1..], decoded[1..]);
+        Assert.Equal(original, Blend(members, decoded, 0f));
+        foreach (var fade in new[] { 1e-6f, 1e-5f, 1e-4f })
+        {
+            var result = Blend(members, decoded, fade);
+            Assert.InRange(MathF.Abs(result.Rotation.Z - original.Rotation.Z), 0, 2f * fade);
+            Assert.Equal(result, Blend([members[2], members[0], members[1]], [b, lowIndex, a], fade));
+        }
+    }
+
+    [Fact]
+    public void LargeOverrideLayerIsBitStableAndAllocationFreeAfterWarmup()
+    {
+        const int count = 128, bones = 256;
+        var contributions = new ClipContribution[count];
+        var decoded = new Pose[count * bones];
+        var reference = new Pose[bones];
+        Array.Fill(reference, Pose.Identity);
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, count) };
+        var expected = new Pose[bones];
+        var actual = new Pose[bones];
+        for (var i = 0; i < count; i++)
+        {
+            contributions[i] = Member((uint)i, .125f);
+            for (var bone = 0; bone < bones; bone++)
+            {
+                var pose = Rotated((i + bone) % 33);
+                pose.Position.X = (i % 3 == 0 ? 1e7f : i * .0125f) + bone;
+                decoded[i * bones + bone] = pose;
+            }
+        }
+        Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, expected));
+        Array.Reverse(contributions);
+        for (var i = 0; i < count / 2; i++)
+            for (var bone = 0; bone < bones; bone++)
+            {
+                var a = i * bones + bone;
+                var b = (count - 1 - i) * bones + bone;
+                (decoded[a], decoded[b]) = (decoded[b], decoded[a]);
+            }
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var error = CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, actual);
+        var after = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(AnimationError.None, error);
+        Assert.Equal(before, after);
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan())));
+    }
+
+    static ClipContribution Member(uint index, float weight) => new(new ClipHandle(index, 1), 0, weight);
+
+    static Pose Rotated(float degrees) => new()
+    {
+        Rotation = Quaternion.AxisAngle(new Float3(0, 0, 1), degrees * MathF.PI / 180f),
+        Scale = Float3.One
+    };
+
+    static Pose Blend(ClipContribution[] members, Pose[] samples, params float[] masks)
+    {
+        var output = new Pose[1];
+        Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(members, [new LayerInput(0, ClipMode.Override, 0, members.Length)],
+            samples, [], masks, [Pose.Identity], output));
+        return output[0];
     }
 
     [Fact]

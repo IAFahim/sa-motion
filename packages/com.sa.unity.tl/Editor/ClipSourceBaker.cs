@@ -18,7 +18,8 @@ namespace SA.Tl.Editor
             foreach (var motion in authoring.GetComponents<IMotionClips>())
                 DependsOn((Object)motion);
             foreach (var source in authoring.GetComponents<IRigClipSource>())
-                DependsOn((Object)source);
+                if (source is not IMotionClips)
+                    DependsOn((Object)source);
             var sources = AddBuffer<ClipSource>(GetEntity(TransformUsageFlags.Dynamic));
             var clips = new System.Collections.Generic.List<AnimationClip>();
             foreach (var clip in SA.Editor.AnimationDiscovery.Clips(authoring))

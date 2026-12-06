@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using SA.Motion.Numerics;
 
 namespace SA.Animation
@@ -28,22 +29,27 @@ namespace SA.Animation
                         if ((long)(j + 1) * count > additiveReferences.Length) return AnimationError.InvalidFrame;
                         for (var b = 0; b < count; b++) if (!RigidMath.UnitPose(additiveReferences[j * count + b])) return AnimationError.InvalidFrame;
                     }
-            Span<int> order = stackalloc int[contributions.Length <= 64 ? contributions.Length : 0];
-            foreach (var layer in layers)
+            int[]? rented = null;
+            Span<int> order = contributions.Length <= 64 ? stackalloc int[contributions.Length] :
+                (rented = ArrayPool<int>.Shared.Rent(contributions.Length)).AsSpan(0, contributions.Length);
+            try
             {
-                if (layer.Mode != ClipMode.Override || order.Length == 0)
-                    continue;
-                for (var i = layer.First; i < layer.First + layer.Count; i++)
-                {
-                    var at = i;
-                    while (at > layer.First && Before(contributions[i], contributions[order[at - 1]]))
-                    {
-                        order[at] = order[at - 1];
-                        at--;
-                    }
-                    order[at] = i;
-                }
+                foreach (var layer in layers)
+                    if (layer.Mode == ClipMode.Override)
+                        Order(order.Slice(layer.First, layer.Count), layer.First, contributions, decoded, count);
+                return Blend(contributions, layers, decoded, additiveReferences, masks, familyReference, output, order);
             }
+            finally
+            {
+                if (rented != null)
+                    ArrayPool<int>.Shared.Return(rented);
+            }
+        }
+
+        static AnimationError Blend(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
+            ReadOnlySpan<Pose> additiveReferences, ReadOnlySpan<float> masks, ReadOnlySpan<Pose> familyReference, Span<Pose> output, ReadOnlySpan<int> order)
+        {
+            var count = familyReference.Length;
             for (var bone = 0; bone < count; bone++)
             {
                 var pose = familyReference[bone];
@@ -53,28 +59,29 @@ namespace SA.Animation
                     if (layer.Mode == ClipMode.Override)
                     {
                         var anchor = -1;
-                        var largest = -1f;
-                        for (var i = layer.First; i < layer.First + layer.Count; i++)
+                        var largest = 0f;
+                        var ordered = order.Slice(layer.First, layer.Count);
+                        foreach (var i in ordered)
                         {
                             var weight = Weight(contributions[i], masks, count, bone);
-                            if (weight > largest || (weight == largest && Before(contributions[i], contributions[anchor])))
-                            { largest = weight; anchor = i; }
+                            if (weight > largest)
+                            {
+                                largest = weight;
+                                anchor = i;
+                            }
                         }
                         var sum = default(PoseSum);
                         if (anchor >= 0)
                         {
-                            var referenceQ = decoded[anchor * count + bone].Rotation;
-                            var previous = -1;
-                            for (var position = layer.First; position < layer.First + layer.Count; position++)
+                            var reference = decoded[anchor * count + bone].Rotation;
+                            foreach (var i in ordered)
                             {
-                                var i = order.Length != 0 ? order[position] : Next(contributions, layer, previous);
-                                previous = i;
                                 var weight = Weight(contributions[i], masks, count, bone);
-                                if (weight <= 0) continue;
+                                if (weight <= 0f)
+                                    continue;
                                 var sample = decoded[i * count + bone];
-                                var q = PoseMath.Align(sample.Rotation, referenceQ);
                                 sum.Position += sample.Position * weight;
-                                sum.Rotation = new Quaternion(sum.Rotation.X + q.X * weight, sum.Rotation.Y + q.Y * weight, sum.Rotation.Z + q.Z * weight, sum.Rotation.W + q.W * weight);
+                                sum.Rotation = PoseMath.AddRotation(sum.Rotation, sample.Rotation, weight, reference);
                                 sum.Weight += weight;
                             }
                         }
@@ -104,21 +111,63 @@ namespace SA.Animation
             return AnimationError.None;
         }
 
-        static int Next(ReadOnlySpan<ClipContribution> contributions, in LayerInput layer, int previous)
+        static void Order(Span<int> order, int first, ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<Pose> decoded, int bones)
         {
-            var next = -1;
-            for (var i = layer.First; i < layer.First + layer.Count; i++)
+            for (var i = 0; i < order.Length; i++)
+                order[i] = first + i;
+            for (var i = order.Length / 2 - 1; i >= 0; i--)
+                SiftDown(order, i, contributions, decoded, bones);
+            for (var end = order.Length - 1; end > 0; end--)
             {
-                if (previous >= 0 && !Earlier(contributions, previous, i))
-                    continue;
-                if (next < 0 || Earlier(contributions, i, next))
-                    next = i;
+                (order[0], order[end]) = (order[end], order[0]);
+                SiftDown(order.Slice(0, end), 0, contributions, decoded, bones);
             }
-            return next;
         }
 
-        static bool Earlier(ReadOnlySpan<ClipContribution> contributions, int a, int b) =>
-            Before(contributions[a], contributions[b]) || (a < b && !Before(contributions[b], contributions[a]));
+        static void SiftDown(Span<int> order, int root, ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<Pose> decoded, int bones)
+        {
+            while (root < order.Length / 2)
+            {
+                var child = 2 * root + 1;
+                if (child + 1 < order.Length && Earlier(order[child], order[child + 1], contributions, decoded, bones))
+                    child++;
+                if (!Earlier(order[root], order[child], contributions, decoded, bones))
+                    break;
+                (order[root], order[child]) = (order[child], order[root]);
+                root = child;
+            }
+        }
+
+        static bool Earlier(int a, int b, ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<Pose> decoded, int bones)
+        {
+            if (Before(contributions[a], contributions[b]))
+                return true;
+            if (Before(contributions[b], contributions[a]))
+                return false;
+            for (var bone = 0; bone < bones; bone++)
+            {
+                var left = decoded[a * bones + bone];
+                var right = decoded[b * bones + bone];
+                var comparison = Compare(left, right);
+                if (comparison != 0)
+                    return comparison < 0;
+            }
+            return false;
+        }
+
+        static int Compare(in Pose a, in Pose b)
+        {
+            var comparison = CompareBits(a.Position.X, b.Position.X);
+            if (comparison == 0) comparison = CompareBits(a.Position.Y, b.Position.Y);
+            if (comparison == 0) comparison = CompareBits(a.Position.Z, b.Position.Z);
+            if (comparison == 0) comparison = CompareBits(a.Rotation.X, b.Rotation.X);
+            if (comparison == 0) comparison = CompareBits(a.Rotation.Y, b.Rotation.Y);
+            if (comparison == 0) comparison = CompareBits(a.Rotation.Z, b.Rotation.Z);
+            if (comparison == 0) comparison = CompareBits(a.Rotation.W, b.Rotation.W);
+            return comparison;
+        }
+
+        static int CompareBits(float a, float b) => BitConverter.SingleToInt32Bits(a).CompareTo(BitConverter.SingleToInt32Bits(b));
 
         static bool Before(in ClipContribution a, in ClipContribution b)
         {

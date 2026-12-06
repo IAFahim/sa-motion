@@ -41,7 +41,7 @@ namespace SA.Tl.Editor
             var path = AssetDatabase.GetAssetPath(property.serializedObject.targetObject);
             if (string.IsNullOrEmpty(path))
                 return false;
-            foreach (var director in Object.FindObjectsByType<PlayableDirector>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            foreach (var director in Object.FindObjectsByType<PlayableDirector>(FindObjectsInactive.Include))
             {
                 if (director.playableAsset == null || AssetDatabase.GetAssetPath(director.playableAsset) != path)
                     continue;

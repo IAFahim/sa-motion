@@ -60,7 +60,8 @@ namespace SA.Reactions
             var hits = manager.GetBuffer<RagdollHit>(rig);
             if (hits.Length == 0)
                 return;
-            using var staged = new NativeArray<PhysicsVelocity>(bodies.Length, Allocator.Temp);
+            using var ownedStaging = new NativeArray<PhysicsVelocity>(bodies.Length, Allocator.Temp);
+            var staged = ownedStaging;
             for (var i = 0; i < hits.Length; i++)
             {
                 var hit = hits[i];

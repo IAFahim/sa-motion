@@ -11,41 +11,42 @@ namespace SA.Animation
         float weights;
         float plain;
         int members;
+        float weightedCycles;
+        float movingWeights;
+        float cycles;
+        int movingMembers;
+        bool forward;
+        bool reverse;
 
         public SynchronizedRate(bool cycleWeighted)
         {
+            this = default;
             this.cycleWeighted = cycleWeighted;
-            weighted = 0f;
-            weights = 0f;
-            plain = 0f;
-            members = 0;
         }
 
         public void Add(float rate, float weight)
         {
-            if (cycleWeighted)
-            {
-                if (rate == 0f)
-                    return;
-                weighted += weight / rate;
-                plain += 1f / rate;
-            }
-            else
-            {
-                weighted += weight * rate;
-                plain += rate;
-            }
+            weighted += weight * rate;
             weights += weight;
+            plain += rate;
             members++;
+            if (!cycleWeighted || rate == 0f)
+                return;
+            forward |= rate > 0f;
+            reverse |= rate < 0f;
+            weightedCycles += weight / rate;
+            movingWeights += weight;
+            cycles += 1f / rate;
+            movingMembers++;
         }
 
         public float Value()
         {
-            if (cycleWeighted)
+            if (cycleWeighted && !(forward && reverse))
             {
-                if (weights > 0f && weighted != 0f)
-                    return Scalar.Finite(weights / weighted);
-                return members > 0 && plain != 0f ? Scalar.Finite(members / plain) : 0f;
+                if (movingWeights > 0f && weightedCycles != 0f)
+                    return Scalar.Finite(movingWeights / weightedCycles);
+                return movingMembers > 0 && cycles != 0f ? Scalar.Finite(movingMembers / cycles) : 0f;
             }
             return Scalar.Finite(weights > 0f ? weighted / weights : members > 0 ? plain / members : 0f);
         }
