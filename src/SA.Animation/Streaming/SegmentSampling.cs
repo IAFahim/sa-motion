@@ -36,10 +36,7 @@ namespace SA.Animation
                 return error;
             if (tracks.Length == 0 || familyReference.Length > SampleLocator.MaxBones || tracks.Length != 2 * familyReference.Length || window.Segment >= segments.Length)
                 return AnimationError.InvalidFrame;
-            ReadOnlySpan<byte> outputBytes = MemoryMarshal.AsBytes(output);
-            if (outputBytes.Overlaps(MemoryMarshal.AsBytes(tracks)) || outputBytes.Overlaps(MemoryMarshal.AsBytes(segments))
-                || outputBytes.Overlaps(MemoryMarshal.AsBytes(blocks)) || outputBytes.Overlaps(bytes)
-                || outputBytes.Overlaps(MemoryMarshal.AsBytes(familyReference)))
+            if (Overlaps(tracks, output) || Overlaps(segments, output) || Overlaps(blocks, output) || Overlaps(bytes, output) || Overlaps(familyReference, output))
                 return AnimationError.AliasedBuffers;
             ref readonly var segment = ref segments[window.Segment];
             var firstSample = window.Segment * SampleLocator.SegmentIntervals;
@@ -48,6 +45,15 @@ namespace SA.Animation
                 return AnimationError.CorruptData;
             return SegmentDecoder.DecodeCompact(tracks, blocks.Slice(segment.BlockOffset, segment.BlockCount), bytes.Slice(segment.ByteOffset, segment.ByteLength),
                 segment.SampleCount, window.First - segment.FirstSample, window.Second - segment.FirstSample, window.Alpha, familyReference, output);
+        }
+
+        static unsafe bool Overlaps<T>(ReadOnlySpan<T> input, Span<Pose> output) where T : unmanaged
+        {
+            if (input.IsEmpty || output.IsEmpty)
+                return false;
+            fixed (T* a = input)
+            fixed (Pose* b = output)
+                return (byte*)a < (byte*)(b + output.Length) && (byte*)b < (byte*)(a + input.Length);
         }
     }
 }
