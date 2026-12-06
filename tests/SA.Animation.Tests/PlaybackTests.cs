@@ -475,6 +475,27 @@ public class PlaybackTests
     }
 
     [Fact]
+    public void MixedDirectionSyncKeepsItsFiniteRateWhenAWeightedTermOverflows()
+    {
+        var rate = new SynchronizedRate(true);
+        rate.Add(2e38f, 1f);
+        rate.Add(-2e38f, 1f);
+        rate.Add(2e38f, 1f);
+
+        Assert.InRange(rate.Value(), 6.66666e37f, 6.66668e37f);
+    }
+
+    [Fact]
+    public void MixedDirectionSyncKeepsItsFiniteRateWhenTotalWeightOverflows()
+    {
+        var rate = new SynchronizedRate(true);
+        rate.Add(1f, 2e38f);
+        rate.Add(-1.5f, 2e38f);
+
+        Assert.InRange(rate.Value(), -.250001f, -.249999f);
+    }
+
+    [Fact]
     public void ReverseClampStartsAtTheEndAndSpeedChangesKeepPhase()
     {
         var track = new PlaybackTrack(2);

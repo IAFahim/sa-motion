@@ -146,6 +146,55 @@ public class SharedCodecTests
     }
 
     [Fact]
+    public void TwoBoneBlendRejectsOrderingScratchOverlappingTheOutput()
+    {
+        var contributions = new[] { Member(1, 1f), Member(0, 1f) };
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, 2) };
+        var firstBone = At(new Float3(1f, 0f, 0f));
+        Pose[] decoded = [firstBone, Pose.Identity, firstBone, Pose.Identity];
+        Pose[] reference = [Pose.Identity, Pose.Identity];
+        var output = new Pose[2];
+        var orderScratch = MemoryMarshal.Cast<Pose, int>(output.AsSpan())[..2];
+
+        Assert.Equal(AnimationError.AliasedBuffers, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, output, orderScratch));
+        Assert.Equal(new Pose[2], output);
+    }
+
+    [Theory]
+    [InlineData("contributions")]
+    [InlineData("layers")]
+    [InlineData("decoded")]
+    [InlineData("additiveReferences")]
+    [InlineData("masks")]
+    [InlineData("familyReference")]
+    public void OrderingScratchCannotOverlapBlendInputs(string buffer)
+    {
+        var contributions = new[] { Member(1, 1f), Member(0, 1f) };
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, 2) };
+        Pose[] decoded = [Pose.Identity, Pose.Identity, Pose.Identity, Pose.Identity];
+        Pose[] additiveReferences = [Pose.Identity, Pose.Identity, Pose.Identity, Pose.Identity];
+        float[] masks = [1f, 1f];
+        Pose[] familyReference = [Pose.Identity, Pose.Identity];
+        var output = new Pose[2];
+        var orderScratch = buffer switch
+        {
+            "contributions" => MemoryMarshal.Cast<ClipContribution, int>(contributions.AsSpan()),
+            "layers" => MemoryMarshal.Cast<LayerInput, int>(layers.AsSpan()),
+            "decoded" => MemoryMarshal.Cast<Pose, int>(decoded.AsSpan()),
+            "additiveReferences" => MemoryMarshal.Cast<Pose, int>(additiveReferences.AsSpan()),
+            "masks" => MemoryMarshal.Cast<float, int>(masks.AsSpan()),
+            "familyReference" => MemoryMarshal.Cast<Pose, int>(familyReference.AsSpan()),
+            _ => throw new ArgumentOutOfRangeException(nameof(buffer))
+        };
+        orderScratch = orderScratch[..2];
+        var before = orderScratch.ToArray();
+
+        Assert.Equal(AnimationError.AliasedBuffers, CanonicalBlend.Evaluate(contributions, layers, decoded, additiveReferences, masks, familyReference, output, orderScratch));
+        Assert.Equal(before, orderScratch.ToArray());
+        Assert.Equal(new Pose[2], output);
+    }
+
+    [Fact]
     public void LargeOverrideLayerIsBitStableAndAllocationFreeAfterWarmup()
     {
         const int count = 128, bones = 256;

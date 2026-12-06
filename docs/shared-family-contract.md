@@ -33,7 +33,7 @@ Contributions use a `(Slot,Generation)` handle, SampleSeconds, Weight, Layer and
 
 Decoded scratch is `contributionCount*canonicalBoneCount` Pose values, ordered contribution-major. Additive references use the same offsets. Pose is the existing 40-byte in-memory TRS; unit scale is required by the shared-family v1 evaluator. Wire poses have seven floats and are not memory-castable to Pose.
 
-At bind time, reserve one ordering `int` per contribution and pass that scratch span to `CanonicalBlend.Evaluate` during evaluation. The overload without ordering scratch supports up to 64 contributions. Either overload returns `CapacityExceeded` when its ordering storage is too small.
+At bind time, reserve one ordering `int` per contribution and pass that scratch span to `CanonicalBlend.Evaluate` during evaluation. The scratch span must be disjoint from every input and the output. Overlap returns `AliasedBuffers`. The overload without ordering scratch supports up to 64 contributions. Either overload returns `CapacityExceeded` when its ordering storage is too small.
 
 All kernels use caller-owned spans. `RetargetTable.Apply` and decode/blend/palette operations may write partial **scratch** before returning an error. They never own committed scene state. `TimelinePose.Evaluate` stages both per-bone state and output, then commits them only on success. Keep its destination, committed pose, pose scratch, bone state, bone scratch and previous-input snapshots disjoint, as enforced by its alias checks.
 

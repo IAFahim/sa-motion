@@ -61,7 +61,14 @@ namespace SA.Animation
                 return Scalar.Finite(forward.Value());
             if (forward.Weight == 0f)
                 return Scalar.Finite(reverse.Value());
-            return Scalar.Finite((forward.Weight * forward.Value() + reverse.Weight * reverse.Value()) / (forward.Weight + reverse.Weight));
+            var forwardRate = forward.Value();
+            var reverseRate = reverse.Value();
+            var weightedRate = forward.Weight * forwardRate + reverse.Weight * reverseRate;
+            var totalWeight = forward.Weight + reverse.Weight;
+            if (Scalar.IsFinite(weightedRate) && Scalar.IsFinite(totalWeight))
+                return Scalar.Finite(weightedRate / totalWeight);
+            return Scalar.Finite((float)(((double)forward.Weight * forwardRate + (double)reverse.Weight * reverseRate)
+                / ((double)forward.Weight + reverse.Weight)));
         }
     }
 }

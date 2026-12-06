@@ -36,3 +36,24 @@ The five Unity manifests pin the paired versions. Animation Library extraction c
 `dotnet build SA.Motion.sln --configuration Release` passed before and after with zero warnings and errors using local NuGet packages. `eng/verify.sh --no-unity` reached 12 VSTest socket errors before and after. The in-process xUnit runner completed all 12 test projects for each target. `net10.0` and `netstandard2.1` each went from 883 passed, 0 failed, 2 skipped to 888 passed, 0 failed, 2 skipped. The two SOMA tests per target require optional evaluation data. `python3 eng/pack_bridge.py` rebuilt the bridge, and the source and artifact checks passed.
 
 Unity EditMode, Burst job execution inside Unity, the hardware graphics runs, and a clean Git UPM import remain reviewer checks. Unity must generate `IRigClipSource.cs.meta` before the clean import.
+
+## Round 3 review fixes
+
+Canonical blend rejects ordering scratch that overlaps any input or the output with `AliasedBuffers` before it writes. The two-bone regression reproduces the original exception, and six further cases exercise the inputs independently. The byte-range checks compile under Burst.
+
+The synchronized mixed-direction rate uses the original float calculation when its weighted sum and total weight are finite. It retries the combination in double on overflow. The three unit-weight clips at rates +2e38, −2e38 and +2e38 produce approximately 6.67e37. The timed crossfade and same-direction cases continue to compare the rate and phase bit for bit.
+
+Canonical extraction normalizes the output path to NFC and applies the Unicode 17.0.0 default full case fold before comparing keys ordinally. The Unity collision test covers Straße and STRASSE, ligature expansion, normalization order and a supplementary-plane pair.
+
+The Release solution build completed before and after with zero warnings and errors. `eng/verify.sh --no-unity` reached 12 VSTest socket permission errors in each run, so the test assemblies were also run with the in-process xUnit harness. The portable changes pass the source rules check.
+
+`python3 eng/pack_bridge.py` rebuilt the four bridge DLLs and the NuGet consumer smoke test passed. `python3 eng/check_artifact.py` verified the regenerated pins. The rebuild refreshed the assembly source revision from `f63c628` to `a740d80`.
+
+Roslyn compiled 21 Unity assemblies against Unity 7000.0.0a22 and Studio's PackageCache with zero warnings and errors. The offline collision-key probe matched ICU 78.3 on all 1,112,064 Unicode scalar values and checked ten path pairs. Standalone Burst rejected overlapping scratch and matched the large-blend pose hash. It also returned 6.6666673e37 for the overflow rate case. A .NET probe matched the prior float bits for 10,000 ordinary inputs. Unity EditMode execution remains unverified.
+
+| Library target | Before | After |
+| --- | --- | --- |
+| net10.0 | 888 passed, 0 failed, 2 skipped (890 total) | 897 passed, 0 failed, 2 skipped (899 total) |
+| netstandard2.1 | 888 passed, 0 failed, 2 skipped (890 total) | 897 passed, 0 failed, 2 skipped (899 total) |
+
+Each run covered 12 test projects. The animation suite rose from 218 to 227 passing cases on both targets. The nine new portable cases failed against the original code. The two skips on each target require SOMA evaluation data.

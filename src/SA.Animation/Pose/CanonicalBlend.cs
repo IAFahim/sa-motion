@@ -14,7 +14,7 @@ namespace SA.Animation
             return Evaluate(contributions, layers, decoded, additiveReferences, masks, familyReference, output, order);
         }
 
-        public static AnimationError Evaluate(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
+        public static unsafe AnimationError Evaluate(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
             ReadOnlySpan<Pose> additiveReferences, ReadOnlySpan<float> masks, ReadOnlySpan<Pose> familyReference, Span<Pose> output, Span<int> orderScratch)
         {
             var count = familyReference.Length;
@@ -22,6 +22,16 @@ namespace SA.Animation
                 return AnimationError.InvalidFrame;
             if (decoded.Overlaps(output) || familyReference.Overlaps(output) || additiveReferences.Overlaps(output))
                 return AnimationError.AliasedBuffers;
+            fixed (int* order = orderScratch)
+            {
+                var start = (nuint)order;
+                var bytes = (nuint)orderScratch.Length * sizeof(int);
+                if (bytes != 0 && (Overlaps(start, bytes, contributions) || Overlaps(start, bytes, layers)
+                    || Overlaps(start, bytes, decoded) || Overlaps(start, bytes, additiveReferences)
+                    || Overlaps(start, bytes, masks) || Overlaps(start, bytes, familyReference)
+                    || Overlaps<Pose>(start, bytes, output)))
+                    return AnimationError.AliasedBuffers;
+            }
             var error = TimelineInput.Validate(contributions, layers);
             if (error != AnimationError.None) return error;
             if (orderScratch.Length < contributions.Length) return AnimationError.CapacityExceeded;
@@ -42,6 +52,19 @@ namespace SA.Animation
                 if (layer.Mode == ClipMode.Override)
                     Order(orderScratch.Slice(layer.First, layer.Count), layer.First, contributions, decoded, count);
             return Blend(contributions, layers, decoded, additiveReferences, masks, familyReference, output, orderScratch);
+        }
+
+        static unsafe bool Overlaps<T>(nuint scratchStart, nuint scratchBytes, ReadOnlySpan<T> buffer) where T : unmanaged
+        {
+            if (buffer.IsEmpty)
+                return false;
+            fixed (T* bufferPointer = buffer)
+            {
+                var bufferStart = (nuint)bufferPointer;
+                return bufferStart >= scratchStart
+                    ? bufferStart - scratchStart < scratchBytes
+                    : scratchStart - bufferStart < (nuint)buffer.Length * (nuint)sizeof(T);
+            }
         }
 
         static AnimationError Blend(ReadOnlySpan<ClipContribution> contributions, ReadOnlySpan<LayerInput> layers, ReadOnlySpan<Pose> decoded,
