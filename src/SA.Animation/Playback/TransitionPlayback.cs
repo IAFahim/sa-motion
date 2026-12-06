@@ -8,21 +8,10 @@ namespace SA.Animation
     {
         public static RequestDecision PlaySynced(Span<ClipState> states, ref int count, ref TransitionIntent intent, uint key, ClipIndex clip, float seconds, in PlayOptions options)
         {
-            var phase = 0f;
-            var weight = -1f;
             var live = Playback.Live(count, states.Length);
-            for (var i = 0; i < live; i++)
-            {
-                var state = states[i];
-                var strength = state.Weight * state.Fade;
-                if (state.Layer == options.Layer && state.Wrap == Wrap.Loop && strength > weight)
-                {
-                    phase = Scalar.Finite(state.Phase);
-                    weight = strength;
-                }
-            }
+            var phase = Scalar.Finite(DominantLoopPhase<ClipState, ClipStateAccess>(states.Slice(0, live), options.Layer));
             var decision = Play(states, ref count, ref intent, key, clip, seconds, options);
-            if (decision == RequestDecision.Start && !options.Restart && options.Wrap == Wrap.Loop)
+            if (CarriesPhase(decision, options))
             {
                 var index = Playback.Find(states, count, options.Layer, clip);
                 if (index >= 0)
@@ -30,6 +19,28 @@ namespace SA.Animation
             }
             return decision;
         }
+
+        public static float DominantLoopPhase<T, TAccess>(ReadOnlySpan<T> states, byte layer)
+            where T : unmanaged where TAccess : unmanaged, IPlaybackState<T>
+        {
+            var access = default(TAccess);
+            var phase = 0f;
+            var weight = -1f;
+            for (var i = 0; i < states.Length; i++)
+            {
+                var state = access.Read(states[i]);
+                var strength = state.Weight * state.Fade;
+                if (state.Layer == layer && state.Wrap == Wrap.Loop && strength > weight)
+                {
+                    phase = state.Phase;
+                    weight = strength;
+                }
+            }
+            return phase;
+        }
+
+        public static bool CarriesPhase(RequestDecision decision, in PlayOptions options) =>
+            decision == RequestDecision.Start && !options.Restart && options.Wrap == Wrap.Loop;
 
         public static RequestDecision Play(Span<ClipState> states, ref int count, ref TransitionIntent intent, uint key, ClipIndex clip, float seconds, in PlayOptions options)
         {
@@ -51,28 +62,39 @@ namespace SA.Animation
 
         public static uint Membership(ReadOnlySpan<ClipIndex> clips, in PlayOptions options)
         {
-            unchecked
-            {
-                var hash = 2166136261u;
-                hash = (hash ^ options.Layer) * 16777619u;
-                hash = (hash ^ (uint)options.Mode) * 16777619u;
-                hash = (hash ^ options.Mask.Value) * 16777619u;
-                for (var i = 0; i < clips.Length; i++)
-                    hash = (hash ^ clips[i].Value) * 16777619u;
-                return hash;
-            }
+            var hash = BeginMembership(options, includeMirror: false, mirrored: false);
+            for (var i = 0; i < clips.Length; i++)
+                hash = AddClip(hash, clips[i]);
+            return hash;
         }
 
-        static PlayOptions Started(RequestDecision decision, in PlayOptions options) =>
-            decision == RequestDecision.Start ? options.WithRestart(true) : options;
-
-        static RequestDecision Decide(ref TransitionIntent intent, uint key, ReadOnlySpan<ClipIndex> clips, float seconds, in PlayOptions options)
+        public static uint BeginMembership(in PlayOptions options, bool includeMirror, bool mirrored)
         {
-            var decision = TransitionRequests.Decide(intent.Request, key, Membership(clips, options), options.Restart, out var next);
+            var hash = Fold(2166136261u, options.Layer);
+            hash = Fold(hash, (uint)options.Mode);
+            hash = Fold(hash, options.Mask.Value);
+            return includeMirror ? Fold(hash, mirrored ? 1u : 0u) : hash;
+        }
+
+        public static uint AddClip(uint membership, ClipIndex clip) => Fold(membership, clip.Value);
+
+        static uint Fold(uint hash, uint value) => unchecked((hash ^ value) * 16777619u);
+
+        public static bool Restarts(RequestDecision decision, bool restart) => restart || decision == RequestDecision.Start;
+
+        static PlayOptions Started(RequestDecision decision, in PlayOptions options) =>
+            options.WithRestart(Restarts(decision, options.Restart));
+
+        static RequestDecision Decide(ref TransitionIntent intent, uint key, ReadOnlySpan<ClipIndex> clips, float seconds, in PlayOptions options) =>
+            Request(ref intent, key, Membership(clips, options), Scalar.Max(0f, Scalar.Finite(seconds)), options.Restart);
+
+        public static RequestDecision Request(ref TransitionIntent intent, uint key, uint membership, float nonNegativeSeconds, bool restart)
+        {
+            var decision = TransitionRequests.Decide(intent.Request, key, membership, restart, out var next);
             if (decision != RequestDecision.Start)
                 return decision;
             intent.Request = next;
-            intent.Seconds = Scalar.Max(0f, Scalar.Finite(seconds));
+            intent.Seconds = nonNegativeSeconds >= 0f && Scalar.IsFinite(nonNegativeSeconds) ? nonNegativeSeconds : 0f;
             intent.Pending = 1;
             return decision;
         }

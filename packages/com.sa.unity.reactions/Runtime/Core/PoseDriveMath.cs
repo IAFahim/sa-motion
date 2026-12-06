@@ -22,8 +22,8 @@ namespace SA.Reactions
     {
         public static float3x3 InverseInertiaWorld(in DriveBody body)
         {
-            var rotation = new float3x3(body.InertiaOrientation);
-            return math.mul(math.mul(rotation, float3x3.Scale(body.InverseInertia)), math.transpose(rotation));
+            var inverse = PoseDriveImpulse.InverseInertiaWorld(Snapshot(body));
+            return new float3x3(Conversions.ToUnity(inverse.C0), Conversions.ToUnity(inverse.C1), Conversions.ToUnity(inverse.C2));
         }
 
         public static float3 Error(in DriveBody parent, in DriveBody child, in PoseDrive drive)
@@ -37,25 +37,16 @@ namespace SA.Reactions
 
         public static float3 Impulse(in DriveBody parent, in DriveBody child, in PoseDrive drive, float timestep, out float3 error, out bool singular)
         {
-            singular = false;
             error = Error(parent, child, drive);
-            var acceleration = Conversions.ToUnity(AngularSpring.Acceleration(
-                Conversions.ToMotion(error),
-                Conversions.ToMotion(child.AngularVelocity - parent.AngularVelocity),
-                drive.Frequency, drive.DampingRatio, timestep)) * math.saturate(drive.Strength);
-            var response = InverseInertiaWorld(parent) + InverseInertiaWorld(child);
-            var determinant = math.determinant(response);
-            if (!math.isfinite(determinant) || math.abs(determinant) < 1e-18f)
-            {
-                singular = math.any(acceleration != 0f);
-                return float3.zero;
-            }
-            var impulse = math.mul(math.inverse(response), acceleration * timestep);
-            var cap = math.max(0f, drive.MaxTorque) * timestep;
-            var length = math.length(impulse);
-            if (!math.isfinite(length))
-                return float3.zero;
-            return length > cap ? impulse * (cap / length) : impulse;
+            return Conversions.ToUnity(PoseDriveImpulse.Compute(Snapshot(parent), Snapshot(child), Conversions.ToMotion(error),
+                drive.Frequency, drive.DampingRatio, math.saturate(drive.Strength), math.max(0f, drive.MaxTorque), timestep, out singular));
+        }
+
+        static AngularBodySnapshot Snapshot(in DriveBody body)
+        {
+            var rotation = new float3x3(body.InertiaOrientation);
+            var basis = new Float3x3(Conversions.ToMotion(rotation.c0), Conversions.ToMotion(rotation.c1), Conversions.ToMotion(rotation.c2));
+            return new AngularBodySnapshot(basis, Conversions.ToMotion(body.InverseInertia), Conversions.ToMotion(body.AngularVelocity));
         }
     }
 }

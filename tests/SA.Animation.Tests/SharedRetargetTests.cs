@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SA.Motion.Numerics;
 using Xunit;
 
@@ -30,6 +31,53 @@ public class SharedRetargetTests
         Assert.Equal(AnimationError.None, RetargetTable.Apply(Family, binding, parents, input, rows, scratch.AsSpan(0, 4), scratch.AsSpan(4), output));
         for (var i = 2; i < 4; i++) Assert.Equal(target[i].Position, output[i].Position);
         Near(target[1].Position + new Float3(.4f, -.2f, .6f), scratch[5].Position);
+    }
+
+    [Fact]
+    public void NonHipTranslationMatchesThePreviousSecondPassBitForBit()
+    {
+        var canonicalParents = new[] { -1, 0, 1, 2, 2 };
+        var targetParents = new[] { -1, 0, 1, 2, 3, 3 };
+        var map = new[] { 0, 1, -1, 2, 3, 4 };
+        var random = new Random(9142);
+        Pose[] Poses(int count) => Enumerable.Range(0, count).Select(i => i == 0
+            ? Pose.Identity : At(PoseFixtures.RandomVector(random, -.5f, .5f), PoseFixtures.RandomRotation(random))).ToArray();
+        var reference = Poses(canonicalParents.Length);
+        var target = Poses(targetParents.Length);
+        var rows = new RetargetRow[target.Length];
+        var compileScratch = new RigidPose[reference.Length + target.Length];
+        Assert.Equal(AnimationError.None, RetargetTable.Compile(Family, Target, canonicalParents, reference,
+            targetParents, target, map, 1, 1, 1.7f, compileScratch, rows, out var binding));
+
+        var sourceModel = new RigidPose[reference.Length];
+        var targetModel = new RigidPose[target.Length];
+        var oldModel = new RigidPose[target.Length];
+        var expected = new Pose[target.Length];
+        var actual = new Pose[target.Length];
+        for (var trial = 0; trial < 128; trial++)
+        {
+            var animated = Poses(reference.Length);
+            animated[3].Position = reference[3].Position;
+            Assert.Equal(AnimationError.None, RetargetTable.Apply(Family, binding, canonicalParents, animated, rows,
+                sourceModel, oldModel, expected));
+            for (var i = 1; i < rows.Length; i++)
+            {
+                var source = rows[i].Source;
+                if (source <= 0 || source == binding.SourceHips || i == binding.TargetHips)
+                    continue;
+                var offset = animated[source].Position - reference[source].Position;
+                if (!offset.IsFinite || offset.LengthSquared <= 1e-14f)
+                    continue;
+                var world = Quaternion.Rotate(Quaternion.Normalize(sourceModel[canonicalParents[source]].Rotation), offset) * binding.HeightRatio;
+                var local = Quaternion.Rotate(Quaternion.InverseUnit(Quaternion.Normalize(oldModel[rows[i].Parent].Rotation)), world);
+                expected[i].Position += local.IsFinite ? local : Float3.Zero;
+            }
+
+            Assert.Equal(AnimationError.None, RetargetTable.ApplyWithTranslations(Family, binding, canonicalParents,
+                animated, reference, rows, sourceModel, targetModel, actual));
+            Assert.True(MemoryMarshal.AsBytes(expected.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(actual.AsSpan())));
+            Assert.True(MemoryMarshal.AsBytes(oldModel.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(targetModel.AsSpan())));
+        }
     }
 
     [Fact]
