@@ -38,35 +38,24 @@ namespace SA.Animation
             if (bytes.Length < 8)
                 return false;
             var largest = Wire.Unsigned16(bytes);
-            if (largest > 3)
+            var a = (short)Wire.Unsigned16(bytes.Slice(2));
+            var b = (short)Wire.Unsigned16(bytes.Slice(4));
+            var c = (short)Wire.Unsigned16(bytes.Slice(6));
+            if (largest > 3 || a == short.MinValue || b == short.MinValue || c == short.MinValue)
                 return false;
-            var q = default(Quaternion);
-            var square = 0.0;
-            var offset = 2;
-            for (var i = 0; i < 4; i++)
-                if (i != largest)
-                {
-                    var encoded = (short)Wire.Unsigned16(bytes.Slice(offset));
-                    if (encoded == short.MinValue)
-                        return false;
-                    var value = encoded * Range / 32767.0;
-                    Set(ref q, i, (float)value);
-                    square += value * value;
-                    offset += 2;
-                }
-            Set(ref q, largest, (float)Math.Sqrt(Math.Max(0, 1 - square)));
+            var x = a * Range / 32767.0;
+            var y = b * Range / 32767.0;
+            var z = c * Range / 32767.0;
+            var missing = (float)Math.Sqrt(Math.Max(0, 1 - (x * x + y * y + z * z)));
+            var q = largest == 0 ? new Quaternion(missing, (float)x, (float)y, (float)z)
+                : largest == 1 ? new Quaternion((float)x, missing, (float)y, (float)z)
+                : largest == 2 ? new Quaternion((float)x, (float)y, missing, (float)z)
+                : new Quaternion((float)x, (float)y, (float)z, missing);
             rotation = Quaternion.Normalize(q);
             return true;
         }
 
         static float Component(Quaternion q, int i) => i == 0 ? q.X : i == 1 ? q.Y : i == 2 ? q.Z : q.W;
-        static void Set(ref Quaternion q, int i, float value)
-        {
-            if (i == 0) q.X = value;
-            else if (i == 1) q.Y = value;
-            else if (i == 2) q.Z = value;
-            else q.W = value;
-        }
     }
 
     public static class PackedPosition
@@ -168,8 +157,8 @@ namespace SA.Animation
                         return AnimationError.CorruptData;
                 }
                 var block = new TrackBlock(cursor + 8 + rangeBytes, encoding, min, max);
-                for (var sample = 0; sample < samples; sample++)
-                    if (!Read(bytes, block, sample, out _))
+                for (var item = block.Offset; item < cursor + length; item += stride)
+                    if (!ReadValue(bytes.Slice(item, stride), block, out _))
                         return AnimationError.CorruptData;
                 var index = compact ? nextBlock++ : i;
                 if (index >= blocks.Length)
@@ -243,18 +232,26 @@ namespace SA.Animation
                 a = b = track.Constant;
                 return true;
             }
-            return blockIndex < blocks.Length && Allowed(track.Channel, blocks[blockIndex].Encoding)
-                && Read(bytes, blocks[blockIndex], first, out a) && Read(bytes, blocks[blockIndex], second, out b);
+            if (blockIndex >= blocks.Length)
+                return false;
+            ref readonly var block = ref blocks[blockIndex];
+            if (!Allowed(track.Channel, block.Encoding))
+                return false;
+            var stride = Stride(block.Encoding);
+            var lastOffset = bytes.Length - stride;
+            var firstOffset = (long)block.Offset + first * stride;
+            var secondOffset = (long)block.Offset + second * stride;
+            if (lastOffset < 0 || (ulong)firstOffset > (uint)lastOffset || (ulong)secondOffset > (uint)lastOffset
+                || !ReadValue(bytes.Slice((int)firstOffset, stride), block, out a))
+                return false;
+            if (first != second)
+                return ReadValue(bytes.Slice((int)secondOffset, stride), block, out b);
+            b = a;
+            return true;
         }
 
-        static bool Read(ReadOnlySpan<byte> bytes, in TrackBlock block, int sample, out Quaternion value)
+        static bool ReadValue(ReadOnlySpan<byte> data, in TrackBlock block, out Quaternion value)
         {
-            value = default;
-            var stride = Stride(block.Encoding);
-            var offset = (long)block.Offset + (long)sample * stride;
-            if (stride == 0 || sample < 0 || offset < 0 || offset > int.MaxValue || !Wire.Fits(bytes.Length, (int)offset, stride))
-                return false;
-            var data = bytes.Slice((int)offset, stride);
             if (block.Encoding == TrackEncoding.Quaternion8)
                 return PackedRotation.Decode(data, out value);
             if (block.Encoding == TrackEncoding.Quaternion32)
@@ -266,7 +263,10 @@ namespace SA.Animation
             if (block.Encoding == TrackEncoding.Position16)
             {
                 if (!PackedPosition.Decode(data, block.Min, block.Max, out position))
+                {
+                    value = default;
                     return false;
+                }
             }
             else
                 position = Wire.Vector(data);
