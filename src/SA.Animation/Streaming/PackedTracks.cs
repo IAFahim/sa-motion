@@ -37,11 +37,10 @@ namespace SA.Animation
             rotation = Quaternion.Identity;
             if (bytes.Length < 8)
                 return false;
-            var data = BinaryPrimitives.ReadUInt64LittleEndian(bytes);
-            var largest = (ushort)data;
-            var a = (short)(data >> 16);
-            var b = (short)(data >> 32);
-            var c = (short)(data >> 48);
+            var largest = Wire.Unsigned16(bytes);
+            var a = (short)Wire.Unsigned16(bytes.Slice(2));
+            var b = (short)Wire.Unsigned16(bytes.Slice(4));
+            var c = (short)Wire.Unsigned16(bytes.Slice(6));
             if (largest > 3 || a == short.MinValue || b == short.MinValue || c == short.MinValue)
                 return false;
             var x = a * Range / 32767.0;
