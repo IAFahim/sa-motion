@@ -10,6 +10,12 @@ const string LibraryBuild = "netstandard2.1";
 const string LibraryBuild = "net10.0";
 #endif
 
+if (args.Length == 1 && args[0] == "sampling")
+{
+    SamplingBenchmarks.Run();
+    return;
+}
+
 if (args.Length == 1 && args[0] == "codec")
 {
     CodecBenchmarks.Run();
