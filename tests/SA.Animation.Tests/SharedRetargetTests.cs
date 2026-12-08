@@ -112,6 +112,38 @@ public class SharedRetargetTests
         }
     }
 
+    [Theory]
+    [InlineData(64, 63)]
+    [InlineData(65, 64)]
+    [InlineData(66, 65)]
+    [InlineData(129, 128)]
+    [InlineData(1024, 1023)]
+    public void RetargetCompileSeparatesSourceBitsAndRejectsTheLastDuplicate(int sourceCount, int boundary)
+    {
+        int[] sourceParents = new int[sourceCount];
+        sourceParents[0] = -1;
+        int[] targetParents = [-1, 0, 0, 0, 0, 0];
+        var source = Enumerable.Repeat(Pose.Identity, sourceCount).ToArray();
+        var target = Enumerable.Repeat(Pose.Identity, targetParents.Length).ToArray();
+        int[] map = [0, boundary, -1, boundary > 64 ? boundary - 64 : 1, -1, 33];
+        var rows = new RetargetRow[map.Length];
+        var models = new RigidPose[source.Length + target.Length];
+
+        AnimationError Compile(out RetargetBinding binding) => RetargetTable.Compile(Family, Target, sourceParents, source,
+            targetParents, target, map, -1, -1, 1, models, rows, out binding);
+
+        Assert.Equal(AnimationError.None, Compile(out var valid));
+        Assert.Equal(Family, valid.Family);
+        Assert.Equal(map, rows.Select(row => row.Source));
+        Assert.Equal(RetargetRowMode.Static, rows[4].Mode);
+
+        var previous = (RetargetRow[])rows.Clone();
+        map[^1] = boundary;
+        Assert.Equal(AnimationError.InvalidTable, Compile(out var invalid));
+        Assert.Equal(default, invalid.Family);
+        Assert.Equal(previous, rows);
+    }
+
     [Fact]
     public void CyclesDuplicateMappingWrongFamilyAndAliasingAreRejected()
     {
