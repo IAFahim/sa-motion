@@ -24,10 +24,10 @@ namespace SA.Reactions
                     left = RecoveryLeft(manager, entity, left);
                     ragdoll.ValueRW.BlendLeft = left;
                 }
-                var blending = left > 0f;
+                var physical = active && left <= 0f && ragdoll.ValueRO.Mode != RagdollMode.GetUp;
                 if (manager.HasComponent<ExternalPoseControl>(entity))
-                    manager.SetComponentEnabled<ExternalPoseControl>(entity, active && !blending);
-                if (active && !blending)
+                    manager.SetComponentEnabled<ExternalPoseControl>(entity, physical);
+                if (physical)
                     rigs.Add(entity);
             }
             foreach (var rig in rigs)
