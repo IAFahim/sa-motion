@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using NUnit.Framework;
 using SA.Reactions;
 using UnityEditor;
@@ -11,39 +10,66 @@ namespace SA.Reactions.Samples.Tests.Editor
 {
     public class ReactionsDemoUalTestSetup : IPrebuildSetup, IPostBuildCleanup
     {
-        const string ScratchRoot = "Assets/_Scratch";
-        const string ScratchFolder = "Assets/_Scratch/ReactionsDemoUAL";
-        public const string ScenePath = ScratchFolder + "/ReactionsDemoUAL.unity";
+        const string ScratchKey = "SA.Reactions.Samples.GetUp.ScratchFolder";
+        const string SceneName = "/ReactionsDemoUAL.unity";
+
+        internal static string CreateScratch()
+        {
+            var guid = AssetDatabase.CreateFolder("Assets", "_SAReactionsDemoTest-" + Guid.NewGuid().ToString("N"));
+            return string.IsNullOrEmpty(guid) ? throw new InvalidOperationException("Could not create the demo test folder.") : guid;
+        }
+
+        internal static void DeleteScratch(string guid)
+        {
+            if (string.IsNullOrEmpty(guid))
+                return;
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            if (AssetDatabase.IsValidFolder(path))
+                AssetDatabase.DeleteAsset(path);
+        }
 
         public void Setup()
         {
+            var cached = SessionState.GetString(ScratchKey, "");
+            if (!string.IsNullOrEmpty(cached) && AssetDatabase.LoadAssetAtPath<SceneAsset>(AssetDatabase.GUIDToAssetPath(cached) + SceneName) != null)
+                return;
+
             var bootstrap = EditorSceneManager.GetActiveScene().path;
-            if (AssetDatabase.IsValidFolder(ScratchFolder))
-                AssetDatabase.DeleteAsset(ScratchFolder);
-            var result = ReactionsDemoBuilder.BuildUal(ScratchFolder + "/");
-            if (!result.StartsWith("built ", StringComparison.Ordinal))
-                Debug.LogError("SA: PlayMode setup failed: " + result);
-            AssetDatabase.SaveAssets();
-            AssetDatabase.Refresh();
-            if (!string.IsNullOrEmpty(bootstrap))
-                EditorSceneManager.OpenScene(bootstrap, OpenSceneMode.Single);
+            var guid = CreateScratch();
+            SessionState.SetString(ScratchKey, guid);
+            try
+            {
+                try
+                {
+                    var result = ReactionsDemoBuilder.BuildUal(AssetDatabase.GUIDToAssetPath(guid) + "/");
+                    if (!result.StartsWith("built ", StringComparison.Ordinal))
+                        throw new InvalidOperationException("SA: PlayMode setup failed: " + result);
+                    AssetDatabase.SaveAssets();
+                    AssetDatabase.Refresh();
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(bootstrap))
+                        EditorSceneManager.OpenScene(bootstrap, OpenSceneMode.Single);
+                }
+            }
+            catch
+            {
+                Cleanup();
+                throw;
+            }
         }
 
         public void Cleanup()
         {
-            if (AssetDatabase.IsValidFolder(ScratchFolder))
-                AssetDatabase.DeleteAsset(ScratchFolder);
-            if (AssetDatabase.IsValidFolder(ScratchRoot) && Directory.GetFileSystemEntries(ScratchRoot).Length == 0)
-                AssetDatabase.DeleteAsset(ScratchRoot);
-            AssetDatabase.Refresh();
+            var guid = SessionState.GetString(ScratchKey, "");
+            SessionState.EraseString(ScratchKey);
+            DeleteScratch(guid);
         }
     }
 
     public class ReactionsDemoBuilderEditModeTests
     {
-        const string ScratchRoot = "Assets/_Scratch";
-        const string TestFolder = "Assets/_Scratch/ReactionsDemoBuilderTest";
-
         [Test]
         public void BuildUalWiresLayToIdleAndIdleLoopOnNewAndExistingPrefabs()
         {
@@ -51,13 +77,13 @@ namespace SA.Reactions.Samples.Tests.Editor
             if (model == null)
                 Assert.Ignore("Humanoid Clips package is not installed.");
             var previous = EditorSceneManager.GetActiveScene().path;
-            if (AssetDatabase.IsValidFolder(TestFolder))
-                AssetDatabase.DeleteAsset(TestFolder);
+            var guid = ReactionsDemoUalTestSetup.CreateScratch();
+            var folder = AssetDatabase.GUIDToAssetPath(guid);
             try
             {
-                var built = ReactionsDemoBuilder.BuildUal(TestFolder + "/");
-                Assert.AreEqual("built " + TestFolder + "/ReactionsDemoUAL.unity", built);
-                var prefabPath = TestFolder + "/UAL Ragdoll.prefab";
+                var built = ReactionsDemoBuilder.BuildUal(folder + "/");
+                Assert.AreEqual("built " + folder + "/ReactionsDemoUAL.unity", built);
+                var prefabPath = folder + "/UAL Ragdoll.prefab";
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
                 Assert.IsNotNull(prefab);
                 var ragdoll = prefab.GetComponent<RagdollAuthoring>();
@@ -82,8 +108,8 @@ namespace SA.Reactions.Samples.Tests.Editor
                     PrefabUtility.UnloadPrefabContents(contents);
                 }
 
-                var rebuilt = ReactionsDemoBuilder.BuildUal(TestFolder + "/");
-                Assert.AreEqual("built " + TestFolder + "/ReactionsDemoUAL.unity", rebuilt);
+                var rebuilt = ReactionsDemoBuilder.BuildUal(folder + "/");
+                Assert.AreEqual("built " + folder + "/ReactionsDemoUAL.unity", rebuilt);
                 var upgraded = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath).GetComponent<RagdollAuthoring>();
                 Assert.IsNotNull(upgraded.GetUpFromBack);
                 Assert.AreEqual("LayToIdle", upgraded.GetUpFromBack.name);
@@ -96,11 +122,7 @@ namespace SA.Reactions.Samples.Tests.Editor
                     EditorSceneManager.OpenScene(previous, OpenSceneMode.Single);
                 else
                     EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
-                if (AssetDatabase.IsValidFolder(TestFolder))
-                    AssetDatabase.DeleteAsset(TestFolder);
-                if (AssetDatabase.IsValidFolder(ScratchRoot) && Directory.GetFileSystemEntries(ScratchRoot).Length == 0)
-                    AssetDatabase.DeleteAsset(ScratchRoot);
-                AssetDatabase.Refresh();
+                ReactionsDemoUalTestSetup.DeleteScratch(guid);
             }
         }
     }

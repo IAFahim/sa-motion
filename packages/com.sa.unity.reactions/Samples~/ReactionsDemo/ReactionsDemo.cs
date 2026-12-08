@@ -37,6 +37,7 @@ public class ReactionsDemo : MonoBehaviour
     float3 groundPoint;
     float3 groundUp;
     readonly HashSet<Entity> placed = new HashSet<Entity>();
+    World ownerWorld;
     EntityManager manager;
     EntityQuery ragdolls;
     EntityQuery inertials;
@@ -52,10 +53,11 @@ public class ReactionsDemo : MonoBehaviour
     {
         Application.targetFrameRate = 60;
         QualitySettings.vSyncCount = 0;
-        manager = World.DefaultGameObjectInjectionWorld.EntityManager;
-        DisableSystems(World.DefaultGameObjectInjectionWorld);
+        ownerWorld = World.DefaultGameObjectInjectionWorld;
+        manager = ownerWorld.EntityManager;
+        DisableSystems(ownerWorld);
         if (HighRatePhysics)
-            World.DefaultGameObjectInjectionWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>().Timestep = 1f / 480f;
+            ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>().Timestep = 1f / 480f;
         var step = PhysicsStep.Default;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
@@ -102,14 +104,12 @@ public class ReactionsDemo : MonoBehaviour
 
     void OnDestroy()
     {
-        var world = World.DefaultGameObjectInjectionWorld;
-        if (world != null && world.IsCreated)
+        if (ownerWorld != null && ownerWorld.IsCreated)
         {
-            var em = world.EntityManager;
-            if (floorEntity != Entity.Null && em.Exists(floorEntity))
-                em.DestroyEntity(floorEntity);
-            if (stepEntity != Entity.Null && em.Exists(stepEntity))
-                em.DestroyEntity(stepEntity);
+            if (floorEntity != Entity.Null && manager.Exists(floorEntity))
+                manager.DestroyEntity(floorEntity);
+            if (stepEntity != Entity.Null && manager.Exists(stepEntity))
+                manager.DestroyEntity(stepEntity);
         }
         if (ground.IsCreated)
             ground.Dispose();

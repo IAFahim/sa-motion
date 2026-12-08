@@ -23,10 +23,10 @@ namespace SA.Reactions.Samples.Tests
     [PostBuildCleanup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
     public class ReactionsDemoGetUpPlayModeTests
     {
-        const string ScratchFolder = "Assets/_Scratch/ReactionsDemoUAL";
-        const string ScenePath = ScratchFolder + "/ReactionsDemoUAL.unity";
-        const string SubScenePath = ScratchFolder + "/ReactionsDemoUALSub.unity";
-        const string PrefabPath = ScratchFolder + "/UAL Ragdoll.prefab";
+        const string ScratchKey = "SA.Reactions.Samples.GetUp.ScratchFolder";
+        const string SceneName = "/ReactionsDemoUAL.unity";
+        const string SubSceneName = "/ReactionsDemoUALSub.unity";
+        const string PrefabName = "/UAL Ragdoll.prefab";
         const string Ual1Path = "Packages/com.humanoid.clips/Models/UAL1_Standard.fbx";
         const string Ual2Path = "Packages/com.humanoid.clips/Models/UAL2_Standard.fbx";
 
@@ -41,6 +41,9 @@ namespace SA.Reactions.Samples.Tests
             public ReactionsDemo Demo;
             public EntityManager Manager;
             public Entity Rig;
+#if UNITY_EDITOR
+            public string Folder;
+#endif
         }
 
         Scene loadedScene;
@@ -76,10 +79,16 @@ namespace SA.Reactions.Samples.Tests
             previousCaptureDelta = Time.captureDeltaTime;
             hasCaptureDelta = true;
             Time.captureDeltaTime = 1f / 60f;
-            var load = EditorSceneManager.LoadSceneAsyncInPlayMode(ScenePath, new LoadSceneParameters(LoadSceneMode.Additive));
+            var guid = SessionState.GetString(ScratchKey, "");
+            Assert.IsNotEmpty(guid, "The PlayMode fixture did not create a demo folder.");
+            var folder = AssetDatabase.GUIDToAssetPath(guid);
+            Assert.IsTrue(AssetDatabase.IsValidFolder(folder), "The PlayMode fixture folder is missing.");
+            var scenePath = folder + SceneName;
+            var load = EditorSceneManager.LoadSceneAsyncInPlayMode(scenePath, new LoadSceneParameters(LoadSceneMode.Additive));
+            Assert.IsNotNull(load, "The generated demo scene could not be loaded.");
             while (!load.isDone)
                 yield return null;
-            loadedScene = SceneManager.GetSceneByPath(ScenePath);
+            loadedScene = SceneManager.GetSceneByPath(scenePath);
             var world = World.DefaultGameObjectInjectionWorld;
             var manager = world.EntityManager;
             using var query = manager.CreateEntityQuery(
@@ -118,7 +127,7 @@ namespace SA.Reactions.Samples.Tests
             Assert.AreNotEqual(Entity.Null, rig, "UAL ragdoll entity streamed and spawned.");
             for (var i = 0; i < 30; i++)
                 yield return null;
-            onReady(new Session { Scene = loadedScene, Demo = demo, Manager = manager, Rig = rig });
+            onReady(new Session { Scene = loadedScene, Demo = demo, Manager = manager, Rig = rig, Folder = folder });
 #endif
         }
 
@@ -170,6 +179,25 @@ namespace SA.Reactions.Samples.Tests
         }
 #endif
 
+        static ClipId FindClip(EntityManager manager, Entity rig, uint name)
+        {
+            var clips = manager.GetBuffer<ClipAsset>(rig, true);
+            return Names.Clip(clips.AsNativeArray().AsReadOnlySpan(), name);
+        }
+
+        static string ReadBakedGetUp(EntityManager manager, Entity rig, ClipId clip, uint name, out float duration)
+        {
+            var clips = manager.GetBuffer<ClipAsset>(rig, true).AsNativeArray().AsReadOnlySpan();
+            ref var baked = ref clips[clip.Index].Value.Value;
+            Assert.AreEqual(name, baked.NameHash);
+            Assert.Greater(baked.Duration, 0.8f);
+            Assert.GreaterOrEqual(baked.FrameCount, 2);
+            duration = baked.Duration;
+            return string.Format(CultureInfo.InvariantCulture,
+                "SA_GETUP_RECEIPT| BAKED_CLIP id={0} rigId={1} nameHash={2} duration={3:F4}s frames={4}",
+                baked.Id, baked.RigId, baked.NameHash, duration, baked.FrameCount);
+        }
+
         [UnityTest]
         public IEnumerator BackDownKnockdownCompletesGetUpWithContinuousWorldHandoffAndNoIdleInterruption()
         {
@@ -183,19 +211,15 @@ namespace SA.Reactions.Samples.Tests
             var demo = session.Demo;
 
             var getUp = manager.GetComponentData<RagdollGetUp>(rig);
-            var clipAssets = manager.GetBuffer<ClipAsset>(rig, true).AsNativeArray().AsReadOnlySpan();
             var layHash = Names.Hash(new FixedString64Bytes("LayToIdle"));
             var idleHash = Names.Hash(new FixedString64Bytes("Idle_Loop"));
             Assert.AreEqual(layHash, getUp.Clip, "Baked RagdollGetUp.Clip hash matches LayToIdle.");
             Assert.AreEqual(idleHash, getUp.Stand, "Baked RagdollGetUp.Stand hash matches Idle_Loop.");
-            var layId = Names.Clip(clipAssets, getUp.Clip);
-            var idleId = Names.Clip(clipAssets, getUp.Stand);
+            var layId = FindClip(manager, rig, getUp.Clip);
+            var idleId = FindClip(manager, rig, getUp.Stand);
             Assert.IsFalse(layId.IsNone, "Baked rig contains LayToIdle.");
             Assert.IsFalse(idleId.IsNone, "Baked rig contains Idle_Loop.");
-            ref var bakedLay = ref clipAssets[layId.Index].Value.Value;
-            Assert.AreEqual(layHash, bakedLay.NameHash);
-            Assert.Greater(bakedLay.Duration, 0.8f);
-            Assert.GreaterOrEqual(bakedLay.FrameCount, 2);
+            var bakedReceipt = ReadBakedGetUp(manager, rig, layId, layHash, out var bakedDuration);
 
 #if UNITY_EDITOR
             var layToIdle = LoadClip(Ual2Path, "LayToIdle");
@@ -204,9 +228,10 @@ namespace SA.Reactions.Samples.Tests
             Assert.IsNotNull(idleLoop, "Idle_Loop source clip exists in UAL1_Standard.");
             Assert.IsFalse(layToIdle.isLooping, "Source LayToIdle must be non-looping.");
             Assert.IsTrue(idleLoop.isLooping, "Source Idle_Loop must be looping.");
-            Assert.LessOrEqual(math.abs(bakedLay.Duration - layToIdle.length), 0.05f);
+            Assert.LessOrEqual(math.abs(bakedDuration - layToIdle.length), 0.05f);
 
-            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabPath);
+            var prefabPath = session.Folder + PrefabName;
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
             var authoredRagdoll = prefab.GetComponent<RagdollAuthoring>();
             Assert.AreEqual(layToIdle, authoredRagdoll.GetUpFromBack, "Prefab GetUpFromBack is LayToIdle.");
             Assert.AreEqual(idleLoop, authoredRagdoll.StandAfterGetUp, "Prefab StandAfterGetUp is Idle_Loop.");
@@ -217,17 +242,15 @@ namespace SA.Reactions.Samples.Tests
                 AssetDatabase.AssetPathToGUID(Ual2Path),
                 AssetId(layToIdle),
                 AssetId(idleLoop),
-                AssetDatabase.AssetPathToGUID(PrefabPath),
-                AssetDatabase.AssetPathToGUID(ScenePath),
-                AssetDatabase.AssetPathToGUID(SubScenePath),
+                AssetDatabase.AssetPathToGUID(prefabPath),
+                AssetDatabase.AssetPathToGUID(session.Folder + SceneName),
+                AssetDatabase.AssetPathToGUID(session.Folder + SubSceneName),
                 layToIdle.length,
                 layToIdle.frameRate,
                 layToIdle.isLooping));
 #endif
 
-            Debug.Log(string.Format(CultureInfo.InvariantCulture,
-                "SA_GETUP_RECEIPT| BAKED_CLIP id={0} rigId={1} nameHash={2} duration={3:F4}s frames={4}",
-                bakedLay.Id, bakedLay.RigId, bakedLay.NameHash, bakedLay.Duration, bakedLay.FrameCount));
+            Debug.Log(bakedReceipt);
 
             demo.Hit(Role.Torso, new float3(-0.25f, 0.2f, -1f), 330f, "knockdown back");
             var sawLimp = false;
@@ -300,6 +323,10 @@ namespace SA.Reactions.Samples.Tests
                     finishedGetUp = true;
                     Assert.AreEqual(RagdollMode.Tracking, ragdoll.Mode);
                     Assert.AreEqual(GetUpDecision.Finished, getUp.Decision);
+                    Debug.Log("SA_GETUP_RECEIPT| STAND_HANDOFF_TICK " + FormatSteps(deltas, maxStep));
+                    for (var i = 0; i < deltas.Length; i++)
+                        Assert.Less(deltas[i], 0.05f, "Stand handoff tick discontinuity on " + LandmarkRoles[i]);
+                    prevLandmarks = landmarks;
                     break;
                 }
 
@@ -317,6 +344,14 @@ namespace SA.Reactions.Samples.Tests
             {
                 yield return null;
                 var ragdoll = manager.GetComponentData<Ragdoll>(rig);
+                if (frame < 5)
+                {
+                    var landmarks = SampleLandmarks(manager, rig);
+                    var deltas = StepDeltas(prevLandmarks, landmarks, out var maxStep);
+                    Debug.Log("SA_GETUP_RECEIPT| STAND_BLEND_FRAME " + FormatSteps(deltas, maxStep));
+                    Assert.Less(maxStep, 0.08f, "Stand blended frame step exceeded 8 cm.");
+                    prevLandmarks = landmarks;
+                }
                 if (ragdoll.BlendLeft <= 0f && frame >= 60)
                     break;
             }
@@ -348,8 +383,7 @@ namespace SA.Reactions.Samples.Tests
 
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
             var getUp = manager.GetComponentData<RagdollGetUp>(rig);
-            var clipAssets = manager.GetBuffer<ClipAsset>(rig, true).AsNativeArray().AsReadOnlySpan();
-            var layId = Names.Clip(clipAssets, getUp.Clip);
+            var layId = FindClip(manager, rig, getUp.Clip);
             Assert.IsFalse(layId.IsNone);
 
             demo.Hit(Role.Torso, new float3(0f, 0.1f, 1f), 330f, "knockdown face-down");
