@@ -1,6 +1,6 @@
 {
   "name": "ReactionsDemo.Tests",
-  "rootNamespace": "ReactionsDemo.Tests",
+  "rootNamespace": "SA.Reactions.Samples.Tests",
   "references": [
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner",

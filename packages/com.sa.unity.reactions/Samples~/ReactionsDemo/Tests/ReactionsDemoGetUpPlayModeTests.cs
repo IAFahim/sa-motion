@@ -17,10 +17,10 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 #endif
 
-namespace ReactionsDemo.Tests
+namespace SA.Reactions.Samples.Tests
 {
-    [PrebuildSetup("ReactionsDemo.Tests.Editor.ReactionsDemoUalTestSetup")]
-    [PostBuildCleanup("ReactionsDemo.Tests.Editor.ReactionsDemoUalTestSetup")]
+    [PrebuildSetup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
+    [PostBuildCleanup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
     public class ReactionsDemoGetUpPlayModeTests
     {
         const string ScratchFolder = "Assets/_Scratch/ReactionsDemoUAL";

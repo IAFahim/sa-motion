@@ -7,7 +7,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.TestTools;
 
-namespace ReactionsDemo.Tests.Editor
+namespace SA.Reactions.Samples.Tests.Editor
 {
     public class ReactionsDemoUalTestSetup : IPrebuildSetup, IPostBuildCleanup
     {
