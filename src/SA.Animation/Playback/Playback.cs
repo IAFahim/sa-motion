@@ -103,22 +103,83 @@ namespace SA.Animation
         {
             var live = Live(count, states.Length);
             var dt = Scalar.Finite(deltaTime);
-            for (var i = 0; i < live; i++)
-            {
-                var rate = states[i].Synced != 0 ? SyncedRate(durations, states, live, states[i].Layer) : Rate(durations, states[i]);
-                states[i].Phase = Phase.Wrapped(states[i].Phase + rate * dt, states[i].Wrap);
-            }
+            if (live >= 8)
+                AdvanceLarge(states.Slice(0, live), durations, dt);
+            else
+                for (var i = 0; i < live; i++)
+                {
+                    var rate = states[i].Synced != 0 ? SyncedRate(durations, states, live, states[i].Layer) : Rate(durations, states[i]);
+                    states[i].Phase = Phase.Wrapped(states[i].Phase + rate * dt, states[i].Wrap);
+                }
             var kept = 0;
             for (var i = 0; i < live; i++)
             {
-                var state = states[i];
-                state.Fade = Unit(state.Fade + state.FadeRate * dt);
-                if (FadedOut(state.Fade, state.FadeRate))
+                ref var state = ref states[i];
+                var fade = Unit(state.Fade + state.FadeRate * dt);
+                if (FadedOut(fade, state.FadeRate))
                     continue;
-                states[kept++] = state;
+                if (kept != i) states[kept] = state;
+                states[kept++].Fade = fade;
             }
             states.Slice(kept, live - kept).Clear();
             count = kept;
+        }
+
+        static void AdvanceLarge(Span<ClipState> states, ReadOnlySpan<float> durations, float dt)
+        {
+            var synced = 0;
+            for (var i = 0; i < states.Length; i++)
+            {
+                ref var state = ref states[i];
+                float rate;
+                if (state.Synced != 0)
+                {
+                    if (++synced == 3 && !Overlaps(states, durations))
+                    {
+                        AdvanceSynced(states, durations, dt, i);
+                        return;
+                    }
+                    rate = SyncedRate(durations, states, states.Length, state.Layer);
+                }
+                else rate = Rate(durations, state);
+                state.Phase = Phase.Wrapped(state.Phase + rate * dt, state.Wrap);
+            }
+        }
+
+        static void AdvanceSynced(Span<ClipState> states, ReadOnlySpan<float> durations, float dt, int first)
+        {
+            Span<ushort> layers = stackalloc ushort[256];
+            Span<SynchronizedRate> groups = stackalloc SynchronizedRate[Math.Min(states.Length, layers.Length)];
+            layers.Clear();
+            var used = 0;
+            for (var i = 0; i < states.Length; i++)
+            {
+                ref readonly var state = ref states[i];
+                if (state.Synced == 0) continue;
+                ref var index = ref layers[state.Layer];
+                if (index == 0)
+                {
+                    index = (ushort)++used;
+                    groups[index - 1] = new SynchronizedRate(cycleWeighted: true);
+                }
+                groups[index - 1].Add(Rate(durations, state), NonNegative(state.Weight * state.Fade));
+            }
+            Span<float> rates = stackalloc float[used];
+            for (var i = 0; i < used; i++) rates[i] = groups[i].Value();
+            for (var i = first; i < states.Length; i++)
+            {
+                ref var state = ref states[i];
+                var rate = state.Synced == 0 ? Rate(durations, state) : rates[layers[state.Layer] - 1];
+                state.Phase = Phase.Wrapped(state.Phase + rate * dt, state.Wrap);
+            }
+        }
+
+        static unsafe bool Overlaps(Span<ClipState> states, ReadOnlySpan<float> durations)
+        {
+            if (durations.IsEmpty) return false;
+            fixed (ClipState* a = states)
+            fixed (float* b = durations)
+                return (byte*)a < (byte*)(b + durations.Length) && (byte*)b < (byte*)(a + states.Length);
         }
 
         internal static int Live(int count, int length)
