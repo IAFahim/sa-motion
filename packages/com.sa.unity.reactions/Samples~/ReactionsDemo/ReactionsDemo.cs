@@ -32,6 +32,8 @@ public class ReactionsDemo : MonoBehaviour
     public Transform Floor;
 
     BlobAssetReference<Collider> ground;
+    Entity floorEntity;
+    Entity stepEntity;
     float3 groundPoint;
     float3 groundUp;
     readonly HashSet<Entity> placed = new HashSet<Entity>();
@@ -57,15 +59,21 @@ public class ReactionsDemo : MonoBehaviour
         var step = PhysicsStep.Default;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
-        manager.CreateSingleton(step);
+        using (var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep)))
+        {
+            if (stepQuery.IsEmptyIgnoreFilter)
+                stepEntity = manager.CreateSingleton(step);
+            else
+                stepQuery.SetSingleton(step);
+        }
         var visual = Floor != null ? Floor : GameObject.Find("Floor")?.transform;
         var size = visual != null ? new float3(10f * math.abs(visual.lossyScale.x), 1f, 10f * math.abs(visual.lossyScale.z)) : new float3(60f, 1f, 60f);
         groundPoint = visual != null ? (float3)visual.position : float3.zero;
         groundUp = visual != null ? math.normalizesafe((float3)(visual.rotation * Vector3.up), new float3(0f, 1f, 0f)) : new float3(0f, 1f, 0f);
         ground = BoxCollider.Create(new BoxGeometry { Center = new float3(0f, -0.5f, 0f), Orientation = quaternion.identity, Size = size, BevelRadius = 0f }, CollisionFilter.Default, new Unity.Physics.Material { Friction = 0.9f, Restitution = 0f, CollisionResponse = CollisionResponsePolicy.Collide });
-        var floor = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsWorldIndex));
-        manager.SetComponentData(floor, LocalTransform.FromPositionRotation(groundPoint, visual != null ? (quaternion)visual.rotation : quaternion.identity));
-        manager.SetComponentData(floor, new PhysicsCollider { Value = ground });
+        floorEntity = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsWorldIndex));
+        manager.SetComponentData(floorEntity, LocalTransform.FromPositionRotation(groundPoint, visual != null ? (quaternion)visual.rotation : quaternion.identity));
+        manager.SetComponentData(floorEntity, new PhysicsCollider { Value = ground });
         ragdolls = manager.CreateEntityQuery(typeof(Ragdoll));
         inertials = manager.CreateEntityQuery(ComponentType.ReadWrite<TransitionIntent>(), ComponentType.ReadOnly<Rig>(), ComponentType.Exclude<Ragdoll>());
         telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
@@ -94,6 +102,15 @@ public class ReactionsDemo : MonoBehaviour
 
     void OnDestroy()
     {
+        var world = World.DefaultGameObjectInjectionWorld;
+        if (world != null && world.IsCreated)
+        {
+            var em = world.EntityManager;
+            if (floorEntity != Entity.Null && em.Exists(floorEntity))
+                em.DestroyEntity(floorEntity);
+            if (stepEntity != Entity.Null && em.Exists(stepEntity))
+                em.DestroyEntity(stepEntity);
+        }
         if (ground.IsCreated)
             ground.Dispose();
         if (WriteTelemetry && telemetry != null)

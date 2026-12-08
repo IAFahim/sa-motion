@@ -225,7 +225,7 @@ namespace SA.Reactions
             if (!fitted)
                 return GetUpDecision.NoFit;
             var transitions = manager.GetBuffer<BoneTransition>(rig);
-            Rebase(manager, ref blob, bones, locals, transitions, root, anchor, true);
+            Rebase(manager, ref blob, pelvis, bones, locals, position, rotation, clipPosition, clipRotation, transitions, root, anchor, true);
             Place(manager, rig, anchor);
             var states = manager.GetBuffer<ClipState>(rig);
             var intents = manager.GetBuffer<TransitionIntent>(rig);
@@ -287,7 +287,7 @@ namespace SA.Reactions
                 var standHeading = math.rotate(standRotation[pelvis], forward);
                 if (Fit(root, standingPelvis, standingHeading, standPelvis, standHeading, getUp.MaxRootMove, getUp.MaxPelvisHeightError, out var anchor))
                 {
-                    Rebase(manager, ref blob, bones, locals, manager.GetBuffer<BoneTransition>(rig), root, anchor, false);
+                    Rebase(manager, ref blob, pelvis, bones, locals, position, rotation, standPosition, standRotation, manager.GetBuffer<BoneTransition>(rig), root, anchor, false);
                     Place(manager, rig, anchor);
                     reason = "The root moved " + Metres(math.distance(anchor.Position, root.Position)) + " and turned " + Degrees(Turn(rootRotation, anchor.Rotation))
                         + " so the stand clip starts where the get-up clip ended.";
@@ -315,6 +315,12 @@ namespace SA.Reactions
         {
             clip = ClipId.None;
             reason = "";
+            if (!manager.HasBuffer<ClipAsset>(rig) || !manager.HasComponent<Rig>(rig)
+                || !manager.HasComponent<LocalTransform>(rig) || !manager.HasComponent<LocalToWorld>(rig))
+            {
+                reason = "its rig, clips, or transform components are missing.";
+                return false;
+            }
             var clips = manager.GetBuffer<ClipAsset>(rig, true).AsNativeArray().AsReadOnlySpan();
             clip = Names.Clip(clips, getUp.Clip);
             var skeleton = manager.GetComponentData<Rig>(rig).Value;
@@ -410,19 +416,50 @@ namespace SA.Reactions
         static float Turn(quaternion from, quaternion to) =>
             math.degrees(2f * math.acos(math.saturate(math.abs(math.dot(math.normalize(from).value, math.normalize(to).value)))));
 
-        static void Rebase(EntityManager manager, ref RigBlob blob, NativeArray<BoneEntity> bones, NativeArray<LocalTransform> locals, DynamicBuffer<BoneTransition> transitions,
-            in LocalTransform from, in LocalTransform to, bool settle)
+        static void Rebase(EntityManager manager, ref RigBlob blob, int pelvis, NativeArray<BoneEntity> bones,
+            NativeArray<LocalTransform> locals, NativeArray<float3> modelPosition, NativeArray<quaternion> modelRotation,
+            NativeArray<float3> clipPosition, NativeArray<quaternion> clipRotation,
+            DynamicBuffer<BoneTransition> transitions, in LocalTransform from, in LocalTransform to, bool settle)
         {
             var fromRotation = math.normalize(from.Rotation);
-            var back = math.inverse(math.normalize(to.Rotation));
+            var toRotation = math.normalize(to.Rotation);
+            var back = math.inverse(toRotation);
+            using var onChain = new NativeArray<byte>(locals.Length, Allocator.Temp);
+            var pelvisChain = SolePelvisChain(ref blob, locals.Length, pelvis, onChain);
+            var ancestorsMatch = pelvisChain && (settle || AncestorsMatchClip(ref blob, locals, transitions, onChain, clipPosition, clipRotation));
+            var hasParentFrame = ancestorsMatch && blob.Bones[pelvis].Parent >= 0;
+            var fromParent = hasParentFrame
+                ? LocalTransform.FromPositionRotationScale(World(from, fromRotation, modelPosition[blob.Bones[pelvis].Parent]),
+                    math.normalizesafe(math.mul(fromRotation, modelRotation[blob.Bones[pelvis].Parent])), from.Scale)
+                : from;
+            var toParent = hasParentFrame
+                ? LocalTransform.FromPositionRotationScale(World(to, toRotation, clipPosition[blob.Bones[pelvis].Parent]),
+                    math.normalizesafe(math.mul(toRotation, clipRotation[blob.Bones[pelvis].Parent])), to.Scale)
+                : to;
+            var fromParentRotation = math.normalizesafe(fromParent.Rotation);
+            var backParent = math.inverse(math.normalizesafe(toParent.Rotation));
             for (var b = 0; b < locals.Length; b++)
             {
                 var top = blob.Bones[b].Parent < 0;
                 var local = locals[b];
-                if (top)
+                if (ancestorsMatch && onChain[b] != 0)
+                {
+                    if (settle)
+                    {
+                        local = ClipLocal(ref blob, clipPosition, clipRotation, b, local.Scale);
+                        manager.SetComponentData(bones[b].Value, local);
+                    }
+                }
+                else if (ancestorsMatch && b == pelvis)
+                {
+                    local.Position = Moved(local.Position, fromParent, fromParentRotation, toParent, backParent);
+                    local.Rotation = math.normalizesafe(math.mul(backParent, math.mul(fromParentRotation, local.Rotation)));
+                    manager.SetComponentData(bones[b].Value, local);
+                }
+                else if (top)
                 {
                     local.Position = Moved(local.Position, from, fromRotation, to, back);
-                    local.Rotation = math.normalize(math.mul(back, math.mul(fromRotation, local.Rotation)));
+                    local.Rotation = math.normalizesafe(math.mul(back, math.mul(fromRotation, local.Rotation)));
                     manager.SetComponentData(bones[b].Value, local);
                 }
                 if (b >= transitions.Length)
@@ -430,7 +467,12 @@ namespace SA.Reactions
                 var transition = transitions[b];
                 if (settle)
                     transition.History.Reset(Inertial.ToMotion(new BonePose { Position = local.Position, Rotation = local.Rotation, Scale = new float3(local.Scale) }));
-                else if (top && transition.History.Count > 0)
+                else if (ancestorsMatch && b == pelvis && transition.History.Count > 0)
+                {
+                    transition.History.Current = Moved(transition.History.Current, fromParent, fromParentRotation, toParent, backParent);
+                    transition.History.Previous = Moved(transition.History.Previous, fromParent, fromParentRotation, toParent, backParent);
+                }
+                else if (top && (!ancestorsMatch || onChain[b] == 0) && transition.History.Count > 0)
                 {
                     transition.History.Current = Moved(transition.History.Current, from, fromRotation, to, back);
                     transition.History.Previous = Moved(transition.History.Previous, from, fromRotation, to, back);
@@ -438,6 +480,67 @@ namespace SA.Reactions
                 transitions[b] = transition;
             }
         }
+
+        static bool SolePelvisChain(ref RigBlob blob, int count, int pelvis, NativeArray<byte> onChain)
+        {
+            if (pelvis < 0 || pelvis >= count)
+                return false;
+            var parent = blob.Bones[pelvis].Parent;
+            if (parent < 0 || parent >= count)
+                return false;
+            for (var steps = 0; parent >= 0 && parent < count && steps < count; steps++)
+            {
+                onChain[parent] = 1;
+                parent = blob.Bones[parent].Parent;
+            }
+            for (var b = 0; b < count; b++)
+            {
+                if (b == pelvis || onChain[b] != 0)
+                    continue;
+                var bp = blob.Bones[b].Parent;
+                if (bp >= 0 && bp < count && onChain[bp] != 0)
+                    return false;
+            }
+            return true;
+        }
+
+        static bool AncestorsMatchClip(ref RigBlob blob, NativeArray<LocalTransform> locals, DynamicBuffer<BoneTransition> transitions,
+            NativeArray<byte> onChain, NativeArray<float3> clipPosition, NativeArray<quaternion> clipRotation)
+        {
+            for (var b = 0; b < locals.Length; b++)
+            {
+                if (onChain[b] == 0)
+                    continue;
+                var expected = ClipLocal(ref blob, clipPosition, clipRotation, b, locals[b].Scale);
+                if (!ClosePose(locals[b].Position, locals[b].Rotation, expected.Position, expected.Rotation))
+                    return false;
+                if (b < transitions.Length && transitions[b].History.Count > 0)
+                {
+                    var current = Inertial.ToBone(transitions[b].History.Current);
+                    var previous = Inertial.ToBone(transitions[b].History.Previous);
+                    if (!ClosePose(current.Position, current.Rotation, expected.Position, expected.Rotation)
+                        || !ClosePose(previous.Position, previous.Rotation, expected.Position, expected.Rotation))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        static LocalTransform ClipLocal(ref RigBlob blob, NativeArray<float3> clipPosition, NativeArray<quaternion> clipRotation, int b, float scale)
+        {
+            var p = blob.Bones[b].Parent;
+            if (p < 0 || p >= clipPosition.Length)
+                return LocalTransform.FromPositionRotationScale(clipPosition[b], math.normalizesafe(clipRotation[b]), scale);
+            var inv = math.inverse(math.normalizesafe(clipRotation[p]));
+            return LocalTransform.FromPositionRotationScale(
+                math.rotate(inv, clipPosition[b] - clipPosition[p]),
+                math.normalizesafe(math.mul(inv, clipRotation[b])),
+                scale);
+        }
+
+        static bool ClosePose(float3 aPos, quaternion aRot, float3 bPos, quaternion bRot) =>
+            math.distancesq(aPos, bPos) <= 1e-8f
+            && math.abs(math.dot(math.normalizesafe(aRot).value, math.normalizesafe(bRot).value)) >= 1f - 1e-6f;
 
         static float3 Moved(float3 position, in LocalTransform from, quaternion fromRotation, in LocalTransform to, quaternion back) =>
             math.rotate(back, from.Position + math.rotate(fromRotation, position * from.Scale) - to.Position) / to.Scale;

@@ -21,7 +21,11 @@ public static class ReactionsDemoBuilder
     static void OpenKyle() => OpenOrBuild("ReactionsDemo", Build);
 
     [MenuItem("Tools/SA/Build Reactions Demo (UAL)")]
-    static void OpenUal() => OpenOrBuild("ReactionsDemoUAL", BuildUal);
+    static void OpenUal()
+    {
+        EnsureUalGetUp(Directory + "UAL Ragdoll.prefab");
+        OpenOrBuild("ReactionsDemoUAL", BuildUal);
+    }
 
     static void OpenOrBuild(string name, Func<string> build)
     {
@@ -50,24 +54,28 @@ public static class ReactionsDemoBuilder
         var upper = AssetDatabase.LoadAssetAtPath<AvatarMask>(UpperBodyMask);
         if (source == null || upper == null)
             return KyleAssets;
-        EnsureFolder();
-        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Ragdoll.prefab") ?? MakePrefab(source, "Kyle Ragdoll", upper, true);
-        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Inertial.prefab") ?? MakePrefab(source, "Kyle Inertial", upper, false);
-        return Compose(name, ragdoll, inertial, _ => { });
+        EnsureFolder(Directory);
+        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Ragdoll.prefab") ?? MakePrefab(Directory, source, "Kyle Ragdoll", upper, true);
+        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Inertial.prefab") ?? MakePrefab(Directory, source, "Kyle Inertial", upper, false);
+        return Compose(Directory, name, ragdoll, inertial, _ => { });
     }
 
-    public static string BuildUal()
+    public static string BuildUal() => BuildUal(Directory);
+
+    public static string BuildUal(string directory)
     {
         const string name = "ReactionsDemoUAL";
-        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(Directory + name + ".unity") != null)
-            return "built " + Directory + name + ".unity";
+        directory = NormalizeDirectory(directory);
+        EnsureUalGetUp(directory + "UAL Ragdoll.prefab");
+        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(directory + name + ".unity") != null)
+            return "built " + directory + name + ".unity";
         var model = AssetDatabase.LoadAssetAtPath<GameObject>(UalModels + "UAL1_Standard.fbx");
         if (model == null)
             return "Install the Humanoid Clips package, then choose Build Reactions Demo (UAL).";
-        EnsureFolder();
-        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "UAL Ragdoll.prefab") ?? MakeUalPrefab(model, "UAL Ragdoll", true);
-        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "UAL Inertial.prefab") ?? MakeUalPrefab(model, "UAL Inertial", false);
-        return Compose(name, ragdoll, inertial, demo =>
+        EnsureFolder(directory);
+        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "UAL Ragdoll.prefab") ?? MakeUalPrefab(directory, model, "UAL Ragdoll", true);
+        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "UAL Inertial.prefab") ?? MakeUalPrefab(directory, model, "UAL Inertial", false);
+        return Compose(directory, name, ragdoll, inertial, demo =>
         {
             demo.IdleName = "Idle_Loop";
             demo.LocomotionNames = UalLocomotion;
@@ -76,15 +84,24 @@ public static class ReactionsDemoBuilder
         });
     }
 
-    static void EnsureFolder()
+    static string NormalizeDirectory(string directory) =>
+        string.IsNullOrWhiteSpace(directory) ? Directory : directory.TrimEnd('/', '\\') + "/";
+
+    static void EnsureFolder(string directory)
     {
-        if (!AssetDatabase.IsValidFolder("Assets/ReactionsDemo"))
-            AssetDatabase.CreateFolder("Assets", "ReactionsDemo");
+        var trimmed = directory.TrimEnd('/');
+        if (AssetDatabase.IsValidFolder(trimmed))
+            return;
+        var slash = trimmed.LastIndexOf('/');
+        if (slash > 0)
+            EnsureFolder(trimmed.Substring(0, slash));
+        if (slash >= 0)
+            AssetDatabase.CreateFolder(trimmed.Substring(0, slash), trimmed.Substring(slash + 1));
     }
 
-    static string Compose(string name, GameObject ragdoll, GameObject inertial, Action<ReactionsDemo> configure)
+    static string Compose(string directory, string name, GameObject ragdoll, GameObject inertial, Action<ReactionsDemo> configure)
     {
-        var subPath = Directory + name + "Sub.unity";
+        var subPath = directory + name + "Sub.unity";
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath) == null)
         {
             var subScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -108,7 +125,7 @@ public static class ReactionsDemoBuilder
         floor.name = "Floor";
         floor.transform.localScale = new Vector3(2f, 1f, 2f);
         UnityEngine.Object.DestroyImmediate(floor.GetComponent<Collider>());
-        var materialPath = Directory + "Floor.mat";
+        var materialPath = directory + "Floor.mat";
         var material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
         if (material == null)
         {
@@ -123,11 +140,11 @@ public static class ReactionsDemoBuilder
         sub.AutoLoadScene = true;
         var demo = new GameObject("Reactions Demo").AddComponent<ReactionsDemo>();
         configure(demo);
-        EditorSceneManager.SaveScene(main, Directory + name + ".unity");
+        EditorSceneManager.SaveScene(main, directory + name + ".unity");
         return "built " + main.path;
     }
 
-    static GameObject MakeUalPrefab(GameObject model, string name, bool ragdoll)
+    static GameObject MakeUalPrefab(string directory, GameObject model, string name, bool ragdoll)
     {
         var instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
         PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
@@ -137,17 +154,74 @@ public static class ReactionsDemoBuilder
         if (extra != null)
             rig.AnimationLibraries.Add(extra);
         rig.Engine = Engine.Cpu;
-        rig.Autoplay = AnimationDiscovery.Clips(rig).Find(clip => clip.name == "Idle_Loop");
+        var clips = AnimationDiscovery.Clips(rig);
+        rig.Autoplay = clips.Find(clip => clip.name == "Idle_Loop");
         rig.Inertialize = true;
         rig.FootIK = !ragdoll;
         if (ragdoll)
-            instance.AddComponent<RagdollAuthoring>();
-        var saved = PrefabUtility.SaveAsPrefabAsset(instance, Directory + name + ".prefab");
+        {
+            var authoring = instance.AddComponent<RagdollAuthoring>();
+            WireUalGetUp(rig, authoring);
+        }
+        var saved = PrefabUtility.SaveAsPrefabAsset(instance, directory + name + ".prefab");
         UnityEngine.Object.DestroyImmediate(instance);
         return saved;
     }
 
-    static GameObject MakePrefab(GameObject source, string name, AvatarMask upper, bool ragdoll)
+    static void EnsureUalGetUp(string prefabPath)
+    {
+        if (AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath) == null)
+            return;
+        var contents = PrefabUtility.LoadPrefabContents(prefabPath);
+        try
+        {
+            var rig = contents.GetComponent<RigAuthoring>();
+            var ragdoll = contents.GetComponent<RagdollAuthoring>();
+            if (rig == null || ragdoll == null)
+                return;
+            var changed = false;
+            var extra = AssetDatabase.LoadAssetAtPath<GameObject>(UalModels + "UAL2_Standard.fbx");
+            if (extra != null && !rig.AnimationLibraries.Contains(extra))
+            {
+                rig.AnimationLibraries.Add(extra);
+                changed = true;
+            }
+            if (!rig.Inertialize)
+            {
+                rig.Inertialize = true;
+                changed = true;
+            }
+            if (WireUalGetUp(rig, ragdoll))
+                changed = true;
+            if (changed)
+                PrefabUtility.SaveAsPrefabAsset(contents, prefabPath);
+        }
+        finally
+        {
+            PrefabUtility.UnloadPrefabContents(contents);
+        }
+    }
+
+    static bool WireUalGetUp(RigAuthoring rig, RagdollAuthoring ragdoll)
+    {
+        var clips = AnimationDiscovery.Clips(rig);
+        var layToIdle = clips.Find(clip => clip.name == "LayToIdle");
+        var idle = clips.Find(clip => clip.name == "Idle_Loop");
+        var changed = false;
+        if (ragdoll.GetUpFromBack == null && layToIdle != null)
+        {
+            ragdoll.GetUpFromBack = layToIdle;
+            changed = true;
+        }
+        if (ragdoll.StandAfterGetUp == null && idle != null)
+        {
+            ragdoll.StandAfterGetUp = idle;
+            changed = true;
+        }
+        return changed;
+    }
+
+    static GameObject MakePrefab(string directory, GameObject source, string name, AvatarMask upper, bool ragdoll)
     {
         var instance = (GameObject)PrefabUtility.InstantiatePrefab(source);
         PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
@@ -159,7 +233,7 @@ public static class ReactionsDemoBuilder
         rig.FootIK = !ragdoll;
         if (ragdoll)
             instance.AddComponent<RagdollAuthoring>();
-        var path = Directory + name + ".prefab";
+        var path = directory + name + ".prefab";
         var asset = PrefabUtility.SaveAsPrefabAsset(instance, path);
         UnityEngine.Object.DestroyImmediate(instance);
         return asset;

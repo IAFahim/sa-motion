@@ -74,7 +74,7 @@ namespace SA.Reactions
             {
                 var resumed = ik.LastFrame + 1u != Frame;
                 ik.LastFrame = Frame;
-                var physical = Ragdolls.HasComponent(entity) && Ragdolls[entity].Spawned == 1 && Ragdolls[entity].BlendLeft <= 0f;
+                var physical = Ragdolls.HasComponent(entity) && Ragdolls[entity].Spawned == 1 && Ragdolls[entity].BlendLeft <= 0f && Ragdolls[entity].Mode != RagdollMode.GetUp;
                 if (resumed || physical)
                 {
                     ik.State = default;
