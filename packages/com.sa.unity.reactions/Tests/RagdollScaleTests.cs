@@ -131,11 +131,13 @@ namespace SA.Reactions.Tests
             var originalTarget = manager.GetComponentData<PoseTrack>(child).Position;
             var originalBody = manager.GetComponentData<LocalTransform>(child).Position;
             var originalVelocity = manager.GetComponentData<PhysicsVelocity>(child).Linear;
+            var originalHitCapacity = manager.GetBuffer<RagdollHit>(rig, true).Capacity;
+            var contact = new RagdollHit { Role = 1, Impulse = new float3(4f, 0f, 0f), Point = originalBody };
 
             if (suspends)
             {
                 manager.AddComponentData(child, new TorqueDrive { Stiffness = 5f, Damping = 2f, MaxTorque = 11f });
-                manager.GetBuffer<RagdollHit>(rig).Add(new RagdollHit { Role = 1, Impulse = new float3(4f, 0f, 0f), Point = originalBody });
+                manager.GetBuffer<RagdollHit>(rig).Add(contact);
                 LogAssert.Expect(LogType.Warning, new Regex("cannot control its bodies without a unit-scale rig root"));
             }
             SetOrigin(scale, origin + new float3(20f, 0f, 0f));
@@ -146,7 +148,7 @@ namespace SA.Reactions.Tests
             Assert.AreEqual(suspends ? 0f : 0.6f, observedDrive.Strength);
             Assert.AreEqual(suspends, observedDrive.MaxTorque == 0f);
             Assert.AreEqual(suspends, math.all(observedTrack.Position == originalTarget));
-            Assert.AreEqual(suspends ? 1 : 0, manager.GetBuffer<RagdollHit>(rig, true).Length);
+            Assert.AreEqual(0, manager.GetBuffer<RagdollHit>(rig, true).Length);
             Assert.AreEqual(RagdollMode.Tracking, manager.GetComponentData<Ragdoll>(rig).Mode);
             Assert.AreEqual(originalBody, manager.GetComponentData<LocalTransform>(child).Position);
             Assert.AreEqual(originalVelocity, manager.GetComponentData<PhysicsVelocity>(child).Linear);
@@ -168,12 +170,33 @@ namespace SA.Reactions.Tests
 
             writeBack.Update(world.Unmanaged);
             Assert.AreEqual(!suspends, manager.IsComponentEnabled<ExternalPoseControl>(rig));
-            if (suspends) Assert.AreEqual(rest, manager.GetComponentData<LocalTransform>(root.Bone).Position);
+            if (suspends)
+            {
+                Assert.AreEqual(rest, manager.GetComponentData<LocalTransform>(root.Bone).Position);
+                for (var tick = 0; tick < 8; tick++)
+                {
+                    var pending = manager.GetBuffer<RagdollHit>(rig);
+                    for (var i = 0; i < 64; i++) pending.Add(contact);
+                    Assert.Greater(pending.Capacity, 32, "The producer forced a real spill before the paused tick.");
+                    control.Update(world.Unmanaged);
+                    writeBack.Update(world.Unmanaged);
+                    var remaining = manager.GetBuffer<RagdollHit>(rig, true);
+                    Assert.AreEqual(0, remaining.Length, "Paused ticks discard new contacts rather than building a backlog.");
+                    Assert.AreEqual(originalHitCapacity, remaining.Capacity, "Large paused bursts release their extra capacity.");
+                    Assert.AreEqual(originalVelocity, manager.GetComponentData<PhysicsVelocity>(child).Linear);
+                    Assert.AreEqual(RagdollMode.Tracking, manager.GetComponentData<Ragdoll>(rig).Mode);
+                }
+                var betweenTicks = manager.GetBuffer<RagdollHit>(rig);
+                for (var i = 0; i < 8; i++) betweenTicks.Add(contact);
+                Assert.Greater(betweenTicks.Capacity, originalHitCapacity);
+            }
 
             SetOrigin(1f, origin);
             control.Update(world.Unmanaged);
             writeBack.Update(world.Unmanaged);
-            Assert.AreEqual(0, manager.GetBuffer<RagdollHit>(rig, true).Length);
+            var resumedHits = manager.GetBuffer<RagdollHit>(rig, true);
+            Assert.AreEqual(0, resumedHits.Length);
+            Assert.AreEqual(originalHitCapacity, resumedHits.Capacity, "The first resumed tick drops and trims between-tick contacts.");
             Assert.IsTrue(manager.IsComponentEnabled<ExternalPoseControl>(rig));
             Assert.AreEqual(0.6f, manager.GetComponentData<PoseTrack>(child).Gain);
             Assert.AreEqual(0.6f, manager.GetComponentData<PoseDrive>(child).Strength);
@@ -181,8 +204,8 @@ namespace SA.Reactions.Tests
             Assert.AreEqual(originalVelocity, manager.GetComponentData<PhysicsVelocity>(child).Linear, "A paused contact cannot replay as a fresh impulse.");
             Assert.AreEqual(RagdollMode.Tracking, manager.GetComponentData<Ragdoll>(rig).Mode);
             Debug.Log(string.Format(CultureInfo.InvariantCulture,
-                "SA_GETUP_SCALE_TRANSITION| scale={0:R} getUp={1} suspended={2} ownershipRestored=true pendingImpacts=0",
-                scale, useGetUp, suspends));
+                "SA_GETUP_SCALE_TRANSITION| scale={0:R} getUp={1} suspended={2} ownershipRestored=true pendingImpacts=0 resumedCapacity={3}",
+                scale, useGetUp, suspends, resumedHits.Capacity));
 
             void SetOrigin(float currentScale, float3 position)
             {

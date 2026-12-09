@@ -35,6 +35,7 @@ namespace SA.Reactions
                 var getUp = manager.GetComponentData<RagdollGetUp>(rig);
                 if (!HasUnitRootScale(manager, rig))
                 {
+                    DropSuspendedHits(manager, rig, false);
                     SuspendMotors(manager, rig);
                     if (getUp.Decision != GetUpDecision.NonUnitScale)
                     {
@@ -47,7 +48,7 @@ namespace SA.Reactions
                 }
                 if (getUp.Decision == GetUpDecision.NonUnitScale)
                 {
-                    manager.GetBuffer<RagdollHit>(rig).Clear();
+                    DropSuspendedHits(manager, rig, true);
                     getUp.Decision = GetUpDecision.None;
                     getUp.Warned = 0;
                     manager.SetComponentData(rig, getUp);
@@ -99,6 +100,18 @@ namespace SA.Reactions
             return math.all(axes >= minScale) && math.all(axes <= maxScale)
                 && math.all(math.abs(new float3(math.dot(x, y), math.dot(y, z), math.dot(z, x))) <= 1e-4f)
                 && math.dot(math.cross(x, y), z) > 0f;
+        }
+
+        static void DropSuspendedHits(EntityManager manager, Entity rig, bool restoring)
+        {
+            const int capacityLimit = 32;
+            if (!manager.HasBuffer<RagdollHit>(rig))
+                return;
+            var hits = manager.GetBuffer<RagdollHit>(rig);
+            if (hits.Length > 0)
+                hits.Clear();
+            if (restoring || hits.Capacity > capacityLimit)
+                hits.TrimExcess();
         }
 
         static void SuspendMotors(EntityManager manager, Entity rig)
@@ -676,7 +689,7 @@ namespace SA.Reactions
                         + " (Get Up Max Pelvis Height Error " + Metres(getUp.MaxPelvisHeightError) + ").");
                     break;
                 case GetUpDecision.NonUnitScale:
-                    UnityEngine.Debug.LogWarning(who + "cannot control its bodies without a unit-scale rig root. Restore unit local and world scale to resume; paused impacts will be discarded.");
+                    UnityEngine.Debug.LogWarning(who + "cannot control its bodies without a unit-scale rig root. Restore unit local and world scale to resume; impacts are ignored while suspended.");
                     break;
                 case GetUpDecision.Unsupported:
                     UnityEngine.Debug.LogWarning(who + "cannot play its get-up clip, so it blends back to the animation where it stood: " + reason);
