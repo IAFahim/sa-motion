@@ -438,6 +438,9 @@ namespace SA.Reactions.Samples.Tests
     [PostBuildCleanup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
     public class ReactionsDemoStandalonePlayModeTests
     {
+        enum StepCase { Borrowed, Owned, Adopted }
+        enum EndCase { Additive, DisabledSubScene, ManualSubScene }
+
         World previousWorld;
         World world;
         Scene additive;
@@ -447,18 +450,30 @@ namespace SA.Reactions.Samples.Tests
         bool captured;
 
         [UnityTest]
-        public IEnumerator StandaloneAddsFloorThenYieldsToAdditiveHostChanges() => Exercise(true);
+        public IEnumerator StandaloneAddsFloorThenYieldsToAdditiveHostChanges() => Exercise(StepCase.Borrowed);
 
         [UnityTest]
-        public IEnumerator StandaloneRemovesItsUnchangedOwnedStepDuringAdditiveLoad() => Exercise(false);
+        public IEnumerator StandaloneRemovesItsUnchangedOwnedStepDuringAdditiveLoad() => Exercise(StepCase.Owned);
 
-        IEnumerator Exercise(bool borrowed)
+        [UnityTest]
+        public IEnumerator StandaloneRetainsHostAdoptedStepAndRestoresOnlyItsOwnFields() => Exercise(StepCase.Adopted);
+
+        [UnityTest]
+        public IEnumerator StandaloneReleasesSupportWhenItsSubSceneIsDisabled() => Exercise(StepCase.Owned, EndCase.DisabledSubScene);
+
+        [UnityTest]
+        public IEnumerator StandaloneReleasesSupportWhenItsSubSceneStopsAutoLoading() => Exercise(StepCase.Owned, EndCase.ManualSubScene);
+
+        IEnumerator Exercise(StepCase stepCase, EndCase endCase = EndCase.Additive)
         {
 #if !UNITY_EDITOR
             Assert.Ignore("Uses the generated UAL SubScene asset.");
             yield break;
 #else
-            Assert.AreEqual(1, SceneManager.sceneCount, "Run the standalone witness with one clean native bootstrap scene.");
+            if (SceneManager.sceneCount != 1)
+                Assert.Ignore("This standalone witness requires an isolated native Editor with one bootstrap scene. Open scenes were not changed.");
+            var borrowed = stepCase == StepCase.Borrowed;
+            var adopted = stepCase == StepCase.Adopted;
             var guid = SessionState.GetString("SA.Reactions.Samples.GetUp.ScratchFolder", "");
             Assert.IsNotEmpty(guid);
             var asset = AssetDatabase.LoadAssetAtPath<SceneAsset>(AssetDatabase.GUIDToAssetPath(guid) + "/ReactionsDemoUALSub.unity");
@@ -478,7 +493,8 @@ namespace SA.Reactions.Samples.Tests
             QualitySettings.vSyncCount = 1;
 
             var manager = world.EntityManager;
-            var original = PhysicsStep.Default;
+            var defaults = PhysicsStep.Default;
+            var original = defaults;
             original.Gravity = new float3(.11f, -7f, 0f);
             original.SubstepCount = 3;
             original.SolverIterationCount = 11;
@@ -492,7 +508,7 @@ namespace SA.Reactions.Samples.Tests
             var demo = holder.AddComponent<ReactionsDemo>();
             demo.Scripted = false;
             demo.WriteTelemetry = false;
-            demo.HighRatePhysics = true;
+            demo.HighRatePhysics = !adopted;
             demo.DisabledSystems = Array.Empty<string>();
             demo.Floor = holder.transform;
             holder.SetActive(true);
@@ -505,13 +521,13 @@ namespace SA.Reactions.Samples.Tests
             Assert.AreEqual(1, steps.CalculateEntityCount(), "The standalone sample did not configure its step.");
             Assert.AreEqual(60, Application.targetFrameRate);
             Assert.AreEqual(0, QualitySettings.vSyncCount);
-            Assert.AreEqual(1f / 480f, group.Timestep);
+            Assert.AreEqual(adopted ? originalTimestep : 1f / 480f, group.Timestep);
             var stepEntity = steps.GetSingletonEntity();
             var floorEntity = colliders.GetSingletonEntity();
             var laterTimestep = originalTimestep;
             var laterStep = manager.GetComponentData<PhysicsStep>(stepEntity);
-            Assert.AreEqual(1, laterStep.SubstepCount);
-            Assert.AreEqual(8, laterStep.SolverIterationCount);
+            Assert.AreEqual(adopted ? 4 : 1, laterStep.SubstepCount);
+            Assert.AreEqual(adopted ? 16 : 8, laterStep.SolverIterationCount);
 
             if (borrowed)
             {
@@ -524,12 +540,27 @@ namespace SA.Reactions.Samples.Tests
                 laterStep.SubstepCount = 2;
                 manager.SetComponentData(stepEntity, laterStep);
             }
-            additive = SceneManager.CreateScene("SA.Reactions.StandaloneWitness.Host");
-            demo.StopAfterSeconds = 0.001f;
+            if (adopted)
+            {
+                Assert.IsTrue(defaults.SubstepCount != laterStep.SubstepCount || defaults.SolverIterationCount != laterStep.SolverIterationCount,
+                    "At least one temporary demo field must differ from the unconfigured PhysicsStep.");
+                laterStep.Gravity = new float3(.4f, -5f, .2f);
+                manager.SetComponentData(stepEntity, laterStep);
+            }
+
+            if (endCase == EndCase.Additive)
+            {
+                additive = SceneManager.CreateScene("SA.Reactions.StandaloneWitness.Host");
+                demo.StopAfterSeconds = 0.001f;
+            }
+            else if (endCase == EndCase.DisabledSubScene)
+                sub.enabled = false;
+            else
+                sub.AutoLoadScene = false;
             yield return null;
             yield return null;
 
-            Assert.IsFalse(manager.Exists(floorEntity), "An additive host must not inherit the demo collider.");
+            Assert.IsFalse(manager.Exists(floorEntity), "The demo collider must be released when the standalone lifetime ends.");
             Assert.AreEqual(0, colliders.CalculateEntityCount());
             Assert.AreEqual(borrowed ? 31 : 46, Application.targetFrameRate);
             Assert.AreEqual(1, QualitySettings.vSyncCount);
@@ -539,6 +570,13 @@ namespace SA.Reactions.Samples.Tests
                 Assert.AreEqual(stepEntity, steps.GetSingletonEntity());
                 laterStep.SolverIterationCount = original.SolverIterationCount;
                 Assert.AreEqual(laterStep, manager.GetComponentData<PhysicsStep>(stepEntity));
+            }
+            else if (adopted)
+            {
+                Assert.AreEqual(stepEntity, steps.GetSingletonEntity(), "The host-adopted component must survive.");
+                laterStep.SubstepCount = defaults.SubstepCount;
+                laterStep.SolverIterationCount = defaults.SolverIterationCount;
+                Assert.AreEqual(laterStep, manager.GetComponentData<PhysicsStep>(stepEntity), "Only the demo tuning should revert; the host's Gravity must survive.");
             }
             else
             {

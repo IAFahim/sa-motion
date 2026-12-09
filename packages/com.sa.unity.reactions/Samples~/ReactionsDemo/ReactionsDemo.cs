@@ -70,6 +70,7 @@ public class ReactionsDemo : MonoBehaviour
     StringBuilder telemetry;
     float nextSample;
 
+    [Tooltip("Standalone only. Systems paused here are resumed on release. Do not list host-owned systems: a later write of the same disabled flag has no distinct owner.")]
     public string[] DisabledSystems = { "ShowcaseSystem", "HeadLookSystem" };
 
     void Start()
@@ -117,11 +118,9 @@ public class ReactionsDemo : MonoBehaviour
         }
         using var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep));
         if (!stepQuery.IsEmptyIgnoreFilter)
-        {
             borrowedStep = stepQuery.GetSingletonEntity();
-            previousStep = manager.GetComponentData<PhysicsStep>(borrowedStep);
-        }
-        var step = borrowedStep == Entity.Null ? PhysicsStep.Default : previousStep;
+        previousStep = borrowedStep == Entity.Null ? PhysicsStep.Default : manager.GetComponentData<PhysicsStep>(borrowedStep);
+        var step = previousStep;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
         appliedStep = step;
@@ -155,7 +154,10 @@ public class ReactionsDemo : MonoBehaviour
         CreateStandingSurface(visual);
     }
 
-    bool HasExclusiveScene() => demoSubScene != null && SceneManager.sceneCount == 1 && SceneManager.GetActiveScene() == gameObject.scene;
+    bool HasLiveDemoSubScene() => demoSubScene != null && demoSubScene.isActiveAndEnabled && demoSubScene.AutoLoadScene
+        && demoSubScene.gameObject.scene == gameObject.scene;
+
+    bool HasExclusiveScene() => HasLiveDemoSubScene() && SceneManager.sceneCount == 1 && SceneManager.GetActiveScene() == gameObject.scene;
 
     bool CanClaimStandalonePhysics()
     {
@@ -241,8 +243,7 @@ public class ReactionsDemo : MonoBehaviour
     bool RefreshOwnedSections()
     {
         ownedSections.Clear();
-        if (!ownsScope || ownerWorld == null || !ownerWorld.IsCreated || demoSubScene == null
-            || !demoSubScene.isActiveAndEnabled || !demoSubScene.AutoLoadScene || demoSubScene.gameObject.scene != gameObject.scene)
+        if (!ownsScope || ownerWorld == null || !ownerWorld.IsCreated || !HasLiveDemoSubScene())
             return false;
         var guid = demoSubScene.SceneGUID;
         var scene = Entity.Null;
@@ -306,7 +307,7 @@ public class ReactionsDemo : MonoBehaviour
             if (ownerWorld != null && ownerWorld.IsCreated)
             {
                 manager.CompleteAllTrackedJobs();
-                RestoreBorrowedStep();
+                RestorePhysicsStep();
                 if (fixedStep != null && ReferenceEquals(ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>(), fixedStep)
                     && fixedStep.Timestep == appliedTimestep)
                     fixedStep.Timestep = previousTimestep;
@@ -315,9 +316,6 @@ public class ReactionsDemo : MonoBehaviour
                         ownerWorld.Unmanaged.ResolveSystemStateRef(saved.Handle).Enabled = true;
                 if (floorEntity != Entity.Null && manager.Exists(floorEntity))
                     manager.DestroyEntity(floorEntity);
-                if (ownedStep != Entity.Null && manager.Exists(ownedStep) && manager.HasComponent<PhysicsStep>(ownedStep)
-                    && manager.GetComponentData<PhysicsStep>(ownedStep).Equals(appliedStep))
-                    manager.DestroyEntity(ownedStep);
             }
         }
         finally
@@ -331,18 +329,25 @@ public class ReactionsDemo : MonoBehaviour
         }
     }
 
-    void RestoreBorrowedStep()
+    void RestorePhysicsStep()
     {
-        if (borrowedStep == Entity.Null || !manager.Exists(borrowedStep) || !manager.HasComponent<PhysicsStep>(borrowedStep))
+        var created = borrowedStep == Entity.Null;
+        var entity = created ? ownedStep : borrowedStep;
+        if (entity == Entity.Null || !manager.Exists(entity) || !manager.HasComponent<PhysicsStep>(entity))
             return;
-        var before = manager.GetComponentData<PhysicsStep>(borrowedStep);
+        var before = manager.GetComponentData<PhysicsStep>(entity);
+        if (created && before.Equals(appliedStep))
+        {
+            manager.DestroyEntity(entity);
+            return;
+        }
         var step = before;
         if (step.SubstepCount == appliedStep.SubstepCount)
             step.SubstepCount = previousStep.SubstepCount;
         if (step.SolverIterationCount == appliedStep.SolverIterationCount)
             step.SolverIterationCount = previousStep.SolverIterationCount;
         if (!step.Equals(before))
-            manager.SetComponentData(borrowedStep, step);
+            manager.SetComponentData(entity, step);
     }
 
     void ReleaseScope()
