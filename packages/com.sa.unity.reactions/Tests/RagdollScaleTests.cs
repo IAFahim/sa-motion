@@ -68,7 +68,7 @@ namespace SA.Reactions.Tests
             Assert.AreEqual(unit ? origin + rest : beforeBody, manager.GetComponentData<LocalTransform>(body).Position);
             Assert.AreEqual(unit ? float3.zero : beforeVelocity, manager.GetComponentData<PhysicsVelocity>(body).Linear);
             Assert.AreEqual(unit ? origin + rest : beforeTarget, manager.GetComponentData<PoseTrack>(body).Position);
-            Assert.AreEqual(unit ? 0.8f : 2f, manager.GetComponentData<PoseTrack>(body).Gain);
+            Assert.AreEqual(unit ? 0.8f : 0f, manager.GetComponentData<PoseTrack>(body).Gain);
 
             manager.SetComponentData(rig, fallen);
             manager.SetComponentData(body, LocalTransform.FromPosition(beforeBody));
@@ -80,6 +80,130 @@ namespace SA.Reactions.Tests
             Debug.Log(string.Format(CultureInfo.InvariantCulture,
                 "SA_GETUP_SCALE_RECEIPT| scale={0:R} decision={1} recoveryMode={2} writeBackChanged={3}",
                 scale, decision, afterControl.Mode, math.any(afterWriteBack != rest)));
+        }
+
+        [TestCase(0.5f, true, true)]
+        [TestCase(2f, true, true)]
+        [TestCase(0.99f, true, false)]
+        [TestCase(1.01f, true, false)]
+        [TestCase(2f, false, false)]
+        public void ActiveMotorsAndPoseOwnershipRespectTheGetUpScaleTransition(float scale, bool useGetUp, bool suspends)
+        {
+            using var builder = new BlobBuilder(Allocator.Temp);
+            ref var skeleton = ref builder.ConstructRoot<RigBlob>();
+            var bones = builder.Allocate(ref skeleton.Bones, 2);
+            var rest = new float3(0f, 1f, 0f);
+            var childRest = new float3(1f, 0f, 0f);
+            bones[0] = new Bone { Parent = -1, Rest = new BonePose { Position = rest, Rotation = quaternion.identity, Scale = new float3(1f) } };
+            bones[1] = new Bone { Parent = 0, Rest = new BonePose { Position = childRest, Rotation = quaternion.identity, Scale = new float3(1f) } };
+            using var blob = builder.CreateBlobAssetReference<RigBlob>(Allocator.Persistent);
+            using var world = new World("SA.RagdollScaleTransition");
+            var manager = world.EntityManager;
+            var origin = new float3(3f, 2f, 4f);
+            var rig = manager.CreateEntity(typeof(Ragdoll), typeof(Rig), typeof(LocalTransform), typeof(LocalToWorld), typeof(ExternalPoseControl));
+            if (useGetUp) manager.AddComponentData(rig, new RagdollGetUp());
+            manager.SetComponentData(rig, new Rig { Value = blob });
+            manager.SetComponentData(rig, new Ragdoll
+            {
+                Spawned = 1, Mode = RagdollMode.Tracking, Strength = 0.6f, MaxStrength = 1f, LimpImpulse = 0.1f, LimpSeconds = 20f
+            });
+            manager.SetComponentEnabled<ExternalPoseControl>(rig, false);
+            manager.AddBuffer<BoneEntity>(rig);
+            manager.AddBuffer<RagdollBody>(rig);
+            manager.AddBuffer<RagdollRoleSpec>(rig);
+            manager.AddBuffer<RagdollHit>(rig);
+            manager.AddBuffer<ClipAsset>(rig);
+            manager.AddBuffer<MaskAsset>(rig);
+            manager.AddBuffer<ClipState>(rig);
+
+            var root = AddBone(-1, rest, origin + rest);
+            var child = AddBone(0, childRest, origin + rest + childRest).Body;
+            manager.AddComponentData(child, new PoseDrive { Parent = root.Body, Target = quaternion.identity });
+            var control = world.GetOrCreateSystem<RagdollControlSystem>();
+            var writeBack = world.GetOrCreateSystem<RagdollWriteBackSystem>();
+            SetOrigin(1f, origin);
+            control.Update(world.Unmanaged);
+            writeBack.Update(world.Unmanaged);
+            Assert.IsTrue(manager.IsComponentEnabled<ExternalPoseControl>(rig), "Precondition: physics owns the pose at unit scale.");
+            Assert.Greater(manager.GetComponentData<PoseTrack>(child).Gain, 0f);
+            Assert.Greater(manager.GetComponentData<PoseDrive>(child).Strength, 0f);
+            Assert.Greater(manager.GetComponentData<PoseDrive>(child).MaxTorque, 0f);
+            var originalTarget = manager.GetComponentData<PoseTrack>(child).Position;
+            var originalBody = manager.GetComponentData<LocalTransform>(child).Position;
+            var originalVelocity = manager.GetComponentData<PhysicsVelocity>(child).Linear;
+
+            if (suspends)
+            {
+                manager.AddComponentData(child, new TorqueDrive { Stiffness = 5f, Damping = 2f, MaxTorque = 11f });
+                manager.GetBuffer<RagdollHit>(rig).Add(new RagdollHit { Role = 1, Impulse = new float3(4f, 0f, 0f), Point = originalBody });
+                LogAssert.Expect(LogType.Warning, new Regex("cannot control its bodies without a unit-scale rig root"));
+            }
+            SetOrigin(scale, origin + new float3(20f, 0f, 0f));
+            control.Update(world.Unmanaged);
+            var observedTrack = manager.GetComponentData<PoseTrack>(child);
+            var observedDrive = manager.GetComponentData<PoseDrive>(child);
+            Assert.AreEqual(suspends ? 0f : 0.6f, observedTrack.Gain);
+            Assert.AreEqual(suspends ? 0f : 0.6f, observedDrive.Strength);
+            Assert.AreEqual(suspends, observedDrive.MaxTorque == 0f);
+            Assert.AreEqual(suspends, math.all(observedTrack.Position == originalTarget));
+            Assert.AreEqual(suspends ? 1 : 0, manager.GetBuffer<RagdollHit>(rig, true).Length);
+            Assert.AreEqual(RagdollMode.Tracking, manager.GetComponentData<Ragdoll>(rig).Mode);
+            Assert.AreEqual(originalBody, manager.GetComponentData<LocalTransform>(child).Position);
+            Assert.AreEqual(originalVelocity, manager.GetComponentData<PhysicsVelocity>(child).Linear);
+
+            if (suspends)
+            {
+                var motors = manager.GetComponentData<TorqueDrive>(child);
+                Assert.AreEqual(0f, motors.Stiffness);
+                Assert.AreEqual(0f, motors.Damping);
+                Assert.AreEqual(0f, motors.MaxTorque);
+                manager.SetComponentData(child, new TorqueDrive { Stiffness = 5f, Damping = 2f, MaxTorque = 11f });
+                manager.AddComponentData(rig, new BalanceControl { Enabled = 1, Ready = 1 });
+                manager.CreateSingleton(new PhysicsWorldSingleton());
+                world.GetOrCreateSystemManaged<BalanceControlSystem>().Update();
+                Assert.AreEqual((byte)0, manager.GetComponentData<BalanceControl>(rig).Ready, "Balance cannot reactivate the motors during suspension.");
+                Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(child).MaxTorque);
+                manager.RemoveComponent<BalanceControl>(rig);
+            }
+
+            writeBack.Update(world.Unmanaged);
+            Assert.AreEqual(!suspends, manager.IsComponentEnabled<ExternalPoseControl>(rig));
+            if (suspends) Assert.AreEqual(rest, manager.GetComponentData<LocalTransform>(root.Bone).Position);
+
+            SetOrigin(1f, origin);
+            control.Update(world.Unmanaged);
+            writeBack.Update(world.Unmanaged);
+            Assert.AreEqual(0, manager.GetBuffer<RagdollHit>(rig, true).Length);
+            Assert.IsTrue(manager.IsComponentEnabled<ExternalPoseControl>(rig));
+            Assert.AreEqual(0.6f, manager.GetComponentData<PoseTrack>(child).Gain);
+            Assert.AreEqual(0.6f, manager.GetComponentData<PoseDrive>(child).Strength);
+            Assert.Greater(manager.GetComponentData<PoseDrive>(child).MaxTorque, 0f);
+            Assert.AreEqual(originalVelocity, manager.GetComponentData<PhysicsVelocity>(child).Linear, "A paused contact cannot replay as a fresh impulse.");
+            Assert.AreEqual(RagdollMode.Tracking, manager.GetComponentData<Ragdoll>(rig).Mode);
+            Debug.Log(string.Format(CultureInfo.InvariantCulture,
+                "SA_GETUP_SCALE_TRANSITION| scale={0:R} getUp={1} suspended={2} ownershipRestored=true pendingImpacts=0",
+                scale, useGetUp, suspends));
+
+            void SetOrigin(float currentScale, float3 position)
+            {
+                manager.SetComponentData(rig, LocalTransform.FromPositionRotationScale(position, quaternion.identity, currentScale));
+                manager.SetComponentData(rig, new LocalToWorld { Value = float4x4.TRS(position, quaternion.identity, new float3(currentScale)) });
+            }
+
+            (Entity Bone, Entity Body) AddBone(int parent, float3 local, float3 bodyPosition)
+            {
+                var bone = manager.CreateEntity(typeof(LocalTransform));
+                manager.SetComponentData(bone, LocalTransform.FromPosition(local));
+                var body = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsVelocity), typeof(PhysicsMass), typeof(PoseTrack));
+                manager.SetComponentData(body, LocalTransform.FromPosition(bodyPosition));
+                manager.SetComponentData(body, new PhysicsMass { Transform = RigidTransform.identity, InverseMass = 1f, InverseInertia = new float3(1f) });
+                var entries = manager.GetBuffer<BoneEntity>(rig);
+                var index = entries.Length;
+                entries.Add(new BoneEntity { Value = bone });
+                manager.GetBuffer<RagdollBody>(rig).Add(new RagdollBody { Body = body, BoneIndex = index, ParentRole = parent });
+                manager.GetBuffer<RagdollRoleSpec>(rig).Add(new RagdollRoleSpec { Role = index, ParentRole = parent, Bone = bone, TrackGain = 1f, MaxTorque = 9f });
+                return (bone, body);
+            }
         }
     }
 }

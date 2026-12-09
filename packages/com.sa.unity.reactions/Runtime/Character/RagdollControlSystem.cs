@@ -30,11 +30,12 @@ namespace SA.Reactions
 
         static void Control(EntityManager manager, Entity rig, float dt)
         {
-            if (!HasUnitRootScale(manager, rig))
+            if (manager.HasComponent<RagdollGetUp>(rig))
             {
-                if (manager.HasComponent<RagdollGetUp>(rig))
+                var getUp = manager.GetComponentData<RagdollGetUp>(rig);
+                if (!HasUnitRootScale(manager, rig))
                 {
-                    var getUp = manager.GetComponentData<RagdollGetUp>(rig);
+                    SuspendMotors(manager, rig);
                     if (getUp.Decision != GetUpDecision.NonUnitScale)
                     {
                         getUp.Decision = GetUpDecision.NonUnitScale;
@@ -42,8 +43,15 @@ namespace SA.Reactions
                         manager.SetComponentData(rig, getUp);
                         Report(manager, rig, getUp.Decision, "");
                     }
+                    return;
                 }
-                return;
+                if (getUp.Decision == GetUpDecision.NonUnitScale)
+                {
+                    manager.GetBuffer<RagdollHit>(rig).Clear();
+                    getUp.Decision = GetUpDecision.None;
+                    getUp.Warned = 0;
+                    manager.SetComponentData(rig, getUp);
+                }
             }
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
             var bodies = manager.GetBuffer<RagdollBody>(rig).ToNativeArray(Allocator.Temp);
@@ -71,19 +79,66 @@ namespace SA.Reactions
             WriteTargets(manager, rig, balanced ? 0f : ragdoll.Strength, balanced ? 0f : tone, bodies, specs);
         }
 
-        internal static bool HasUnitRootScale(EntityManager manager, Entity rig)
+        internal static bool GetUpScaleIsUnsupported(EntityManager manager, Entity rig) =>
+            manager.HasComponent<RagdollGetUp>(rig) && !HasUnitRootScale(manager, rig);
+
+        static bool HasUnitRootScale(EntityManager manager, Entity rig)
         {
-            const float tolerance = 1e-4f;
-            if (!manager.HasComponent<LocalTransform>(rig) || !manager.HasComponent<LocalToWorld>(rig)
-                || !(math.abs(manager.GetComponentData<LocalTransform>(rig).Scale - 1f) <= tolerance))
+            const float minScale = 0.98f;
+            const float maxScale = 1.02f;
+            if (!manager.HasComponent<LocalTransform>(rig) || !manager.HasComponent<LocalToWorld>(rig))
+                return false;
+            var scale = manager.GetComponentData<LocalTransform>(rig).Scale;
+            if (!(scale >= minScale && scale <= maxScale))
                 return false;
             var basis = manager.GetComponentData<LocalToWorld>(rig).Value;
             var x = basis.c0.xyz;
             var y = basis.c1.xyz;
             var z = basis.c2.xyz;
-            return math.all(math.abs(new float3(math.lengthsq(x), math.lengthsq(y), math.lengthsq(z)) - 1f) <= tolerance)
-                && math.all(math.abs(new float3(math.dot(x, y), math.dot(y, z), math.dot(z, x))) <= tolerance)
+            var axes = new float3(math.length(x), math.length(y), math.length(z));
+            return math.all(axes >= minScale) && math.all(axes <= maxScale)
+                && math.all(math.abs(new float3(math.dot(x, y), math.dot(y, z), math.dot(z, x))) <= 1e-4f)
                 && math.dot(math.cross(x, y), z) > 0f;
+        }
+
+        static void SuspendMotors(EntityManager manager, Entity rig)
+        {
+            if (!manager.HasBuffer<RagdollBody>(rig))
+                return;
+            foreach (var entry in manager.GetBuffer<RagdollBody>(rig, true))
+            {
+                var body = entry.Body;
+                if (manager.HasComponent<PoseTrack>(body))
+                {
+                    var track = manager.GetComponentData<PoseTrack>(body);
+                    if (track.Gain != 0f)
+                    {
+                        track.Gain = 0f;
+                        manager.SetComponentData(body, track);
+                    }
+                }
+                if (manager.HasComponent<PoseDrive>(body))
+                {
+                    var drive = manager.GetComponentData<PoseDrive>(body);
+                    if (drive.Strength != 0f || drive.MaxTorque != 0f)
+                    {
+                        drive.Strength = 0f;
+                        drive.MaxTorque = 0f;
+                        manager.SetComponentData(body, drive);
+                    }
+                }
+                if (manager.HasComponent<TorqueDrive>(body))
+                {
+                    var torque = manager.GetComponentData<TorqueDrive>(body);
+                    if (torque.Stiffness != 0f || torque.Damping != 0f || torque.MaxTorque != 0f)
+                    {
+                        torque.Stiffness = 0f;
+                        torque.Damping = 0f;
+                        torque.MaxTorque = 0f;
+                        manager.SetComponentData(body, torque);
+                    }
+                }
+            }
         }
 
         const float LocalShare = 0.4f;
@@ -621,7 +676,7 @@ namespace SA.Reactions
                         + " (Get Up Max Pelvis Height Error " + Metres(getUp.MaxPelvisHeightError) + ").");
                     break;
                 case GetUpDecision.NonUnitScale:
-                    UnityEngine.Debug.LogWarning(who + "cannot control its bodies without a unit-scale rig root. Restore unit local and world scale to resume.");
+                    UnityEngine.Debug.LogWarning(who + "cannot control its bodies without a unit-scale rig root. Restore unit local and world scale to resume; paused impacts will be discarded.");
                     break;
                 case GetUpDecision.Unsupported:
                     UnityEngine.Debug.LogWarning(who + "cannot play its get-up clip, so it blends back to the animation where it stood: " + reason);
