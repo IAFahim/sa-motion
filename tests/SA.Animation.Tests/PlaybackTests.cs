@@ -417,6 +417,47 @@ public class PlaybackTests
     }
 
     [Fact]
+    public void SyncedStepMatchesPerClipRatesForInterleavedLayersAndFadingClips()
+    {
+        var states = new ClipState[260];
+        var count = states.Length;
+        float[] durations = [1f, .375f, 2.5f];
+        const float dt = .375f;
+        for (var i = 0; i < count; i++)
+            states[i] = new ClipState { Clip = new ClipIndex((ushort)(i % 3)), Layer = (byte)(i * 193), Synced = (byte)(i % 6 == 0 ? 0 : 1),
+                Wrap = (Wrap)(i % 3), Phase = (i % 32) / 64f, Speed = (i % 7 - 3) * .25f, Weight = (i % 13) / 16f,
+                Fade = i % 5 == 0 ? .125f : .75f, FadeRate = i % 5 == 0 ? -.5f : .125f };
+        var expected = new List<ClipState>();
+        foreach (var state in states)
+        {
+            var next = state;
+            var rate = state.Synced != 0 ? Playback.SyncedRate(durations, states, count, state.Layer) : Playback.Rate(durations, state);
+            next.Phase = Phase.Wrapped(state.Phase + rate * dt, state.Wrap);
+            next.Fade = Math.Clamp(state.Fade + state.FadeRate * dt, 0f, 1f);
+            if (!Playback.FadedOut(next.Fade, next.FadeRate)) expected.Add(next);
+        }
+        var result = new ClipState[states.Length];
+        expected.CopyTo(result);
+        Playback.Step(states, ref count, durations, dt);
+        Assert.Equal(expected.Count, count);
+        Assert.True(MemoryMarshal.AsBytes(result.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(states.AsSpan())));
+    }
+
+    [Fact]
+    public void SyncedStepObservesDurationAliasedToAnEarlierPhase()
+    {
+        var states = new ClipState[16];
+        var count = states.Length;
+        Array.Fill(states, new ClipState { Clip = First, Phase = .5f, Synced = 1, Speed = 1f, Weight = 1f, Fade = 1f });
+        var offset = Marshal.OffsetOf<ClipState>(nameof(ClipState.Phase)).ToInt32();
+        var duration = MemoryMarshal.Cast<byte, float>(MemoryMarshal.AsBytes(states.AsSpan()).Slice(offset, sizeof(float)));
+        Playback.Step(states, ref count, duration, .25f);
+        Assert.Equal(16, count);
+        Assert.Equal(PlaybackChecks.Bits(0f), PlaybackChecks.Bits(states[0].Phase));
+        for (var i = 1; i < count; i++) Assert.Equal(PlaybackChecks.Bits(.5f), PlaybackChecks.Bits(states[i].Phase));
+    }
+
+    [Fact]
     public void TimedForwardToReverseSyncMatchesThePreviousPhaseRateBitForBit()
     {
         Span<ClipState> states = stackalloc ClipState[2];

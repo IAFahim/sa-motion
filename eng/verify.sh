@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")/.."
+python="${SA_VERIFY_PYTHON:-python3}"
 unity=1
 demo=0
 for argument in "$@"; do
@@ -19,17 +20,17 @@ step() {
   printf '%-30s %-5s %4ss\n' "$name" "$status" "$((SECONDS - started))"
 }
 
-step source-rules python3 eng/check_source_rules.py
+step source-rules "$python" eng/check_source_rules.py
 for project in tests/*/*.csproj; do
   case "$project" in *PackageSmoke*|*Benchmarks*) continue ;; esac
   step "dotnet-$(basename "$(dirname "$project")")" eng/dotnet_test.sh "$project"
 done
 
 if [ "$unity" = 1 ]; then
-  step bridge-pack python3 eng/pack_bridge.py
-  step humanoid-pack python3 eng/pack_humanoid.py
-  step balance-pack python3 eng/pack_balance.py
-  step bridge-artifact-consistent python3 eng/check_artifact.py
+  step bridge-pack "$python" eng/pack_bridge.py
+  step humanoid-pack "$python" eng/pack_humanoid.py
+  step balance-pack "$python" eng/pack_balance.py
+  step bridge-artifact-consistent "$python" eng/check_artifact.py
   step unity-start eng/unity_start.sh
   step unity-compile eng/unity.sh compile
   while read -r assembly; do
@@ -39,10 +40,10 @@ if [ "$unity" = 1 ]; then
 fi
 
 if [ "$unity" = 1 ] && [ "$demo" = 1 ]; then
-  step reactions-demo python3 eng/demo_check.py
+  step reactions-demo "$python" eng/demo_check.py
 fi
 
-python3 - "$failures" "${rows[@]}" <<'PY'
+"$python" - "$failures" "${rows[@]}" <<'PY'
 import json, subprocess, sys, time
 failures, rows = int(sys.argv[1]), sys.argv[2:]
 report = {

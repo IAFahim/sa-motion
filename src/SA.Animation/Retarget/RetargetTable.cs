@@ -70,6 +70,8 @@ namespace SA.Animation
             for (var i = 1; i < sourceCount; i++)
                 if (canonicalParents[i] < 0)
                     return AnimationError.InvalidTable;
+            Span<ulong> seen = stackalloc ulong[(sourceCount + 63) >> 6];
+            seen.Clear();
             for (var i = 1; i < count; i++)
             {
                 var source = sourceMap[i];
@@ -77,9 +79,11 @@ namespace SA.Animation
                     return AnimationError.InvalidTable;
                 if (source < 0)
                     continue;
-                for (var previous = 0; previous < i; previous++)
-                    if (sourceMap[previous] == source)
-                        return AnimationError.InvalidTable;
+                ref var word = ref seen[source >> 6];
+                var bit = 1UL << (source & 63);
+                if ((word & bit) != 0)
+                    return AnimationError.InvalidTable;
+                word |= bit;
                 var ancestor = targetParents[i];
                 while (ancestor > 0 && sourceMap[ancestor] < 0)
                     ancestor = targetParents[ancestor];
