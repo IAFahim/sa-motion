@@ -18,6 +18,8 @@ namespace SA.Reactions
             foreach (var (ragdoll, entity) in SystemAPI.Query<RefRW<Ragdoll>>().WithEntityAccess())
             {
                 var active = ragdoll.ValueRO.Spawned == 1;
+                if (active && !RagdollControlSystem.HasUnitRootScale(manager, entity))
+                    continue;
                 var left = ragdoll.ValueRO.BlendLeft;
                 if (active && left > 0f)
                 {

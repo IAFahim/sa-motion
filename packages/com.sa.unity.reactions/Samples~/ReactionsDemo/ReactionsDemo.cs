@@ -33,7 +33,18 @@ public class ReactionsDemo : MonoBehaviour
 
     BlobAssetReference<Collider> ground;
     Entity floorEntity;
-    Entity stepEntity;
+    Entity ownedStep;
+    Entity borrowedStep;
+    PhysicsStep previousStep;
+    FixedStepSimulationSystemGroup fixedStep;
+    float previousTimestep;
+    int previousFrameRate;
+    int previousVSync;
+    bool ownsScope;
+    bool ownsRagdollQuery;
+    bool ownsInertialQuery;
+    static ReactionsDemo activeDemo;
+    readonly List<(System.Type Type, SystemHandle Handle)> disabled = new List<(System.Type, SystemHandle)>();
     float3 groundPoint;
     float3 groundUp;
     readonly HashSet<Entity> placed = new HashSet<Entity>();
@@ -51,23 +62,62 @@ public class ReactionsDemo : MonoBehaviour
 
     void Start()
     {
+        ownerWorld = World.DefaultGameObjectInjectionWorld;
+        if (activeDemo != null || ownerWorld == null || !ownerWorld.IsCreated)
+        {
+            enabled = false;
+            return;
+        }
+        manager = ownerWorld.EntityManager;
+        previousFrameRate = Application.targetFrameRate;
+        previousVSync = QualitySettings.vSyncCount;
+        activeDemo = this;
+        ownsScope = true;
+        try
+        {
+            ConfigureScope();
+            CreateDemoResources();
+        }
+        catch
+        {
+            ReleaseScope();
+            enabled = false;
+            throw;
+        }
+    }
+
+    void ConfigureScope()
+    {
         Application.targetFrameRate = 60;
         QualitySettings.vSyncCount = 0;
-        ownerWorld = World.DefaultGameObjectInjectionWorld;
-        manager = ownerWorld.EntityManager;
         DisableSystems(ownerWorld);
         if (HighRatePhysics)
-            ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>().Timestep = 1f / 480f;
+        {
+            var existing = ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>();
+            if (existing != null)
+            {
+                previousTimestep = existing.Timestep;
+                fixedStep = existing;
+                fixedStep.Timestep = 1f / 480f;
+            }
+        }
         var step = PhysicsStep.Default;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
-        using (var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep)))
+        using var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep));
+        if (stepQuery.IsEmptyIgnoreFilter)
+            ownedStep = manager.CreateSingleton(step);
+        else
         {
-            if (stepQuery.IsEmptyIgnoreFilter)
-                stepEntity = manager.CreateSingleton(step);
-            else
-                stepQuery.SetSingleton(step);
+            var entity = stepQuery.GetSingletonEntity();
+            previousStep = manager.GetComponentData<PhysicsStep>(entity);
+            borrowedStep = entity;
+            manager.SetComponentData(entity, step);
         }
+    }
+
+    void CreateDemoResources()
+    {
         var visual = Floor != null ? Floor : GameObject.Find("Floor")?.transform;
         var size = visual != null ? new float3(10f * math.abs(visual.lossyScale.x), 1f, 10f * math.abs(visual.lossyScale.z)) : new float3(60f, 1f, 60f);
         groundPoint = visual != null ? (float3)visual.position : float3.zero;
@@ -77,7 +127,9 @@ public class ReactionsDemo : MonoBehaviour
         manager.SetComponentData(floorEntity, LocalTransform.FromPositionRotation(groundPoint, visual != null ? (quaternion)visual.rotation : quaternion.identity));
         manager.SetComponentData(floorEntity, new PhysicsCollider { Value = ground });
         ragdolls = manager.CreateEntityQuery(typeof(Ragdoll));
+        ownsRagdollQuery = true;
         inertials = manager.CreateEntityQuery(ComponentType.ReadWrite<TransitionIntent>(), ComponentType.ReadOnly<Rig>(), ComponentType.Exclude<Ragdoll>());
+        ownsInertialQuery = true;
         telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
     }
 
@@ -97,22 +149,57 @@ public class ReactionsDemo : MonoBehaviour
                 if (type == null)
                     continue;
                 var handle = world.Unmanaged.GetExistingUnmanagedSystem(type);
-                if (handle != SystemHandle.Null)
-                    world.Unmanaged.ResolveSystemStateRef(handle).Enabled = false;
+                if (handle == SystemHandle.Null)
+                    continue;
+                ref var state = ref world.Unmanaged.ResolveSystemStateRef(handle);
+                if (state.Enabled)
+                {
+                    disabled.Add((type, handle));
+                    state.Enabled = false;
+                }
             }
+    }
+
+    void ReleaseScope()
+    {
+        if (!ownsScope)
+            return;
+        ownsScope = false;
+        try
+        {
+            if (ownerWorld != null && ownerWorld.IsCreated)
+            {
+                manager.CompleteAllTrackedJobs();
+                if (borrowedStep != Entity.Null && manager.Exists(borrowedStep) && manager.HasComponent<PhysicsStep>(borrowedStep))
+                    manager.SetComponentData(borrowedStep, previousStep);
+                if (fixedStep != null && ReferenceEquals(ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>(), fixedStep))
+                    fixedStep.Timestep = previousTimestep;
+                foreach (var saved in disabled)
+                    if (ownerWorld.Unmanaged.GetExistingUnmanagedSystem(saved.Type) == saved.Handle)
+                        ownerWorld.Unmanaged.ResolveSystemStateRef(saved.Handle).Enabled = true;
+                if (ownsRagdollQuery)
+                    ragdolls.Dispose();
+                if (ownsInertialQuery)
+                    inertials.Dispose();
+                if (floorEntity != Entity.Null && manager.Exists(floorEntity))
+                    manager.DestroyEntity(floorEntity);
+                if (ownedStep != Entity.Null && manager.Exists(ownedStep))
+                    manager.DestroyEntity(ownedStep);
+            }
+        }
+        finally
+        {
+            Application.targetFrameRate = previousFrameRate;
+            QualitySettings.vSyncCount = previousVSync;
+            activeDemo = null;
+            if (ground.IsCreated)
+                ground.Dispose();
+        }
     }
 
     void OnDestroy()
     {
-        if (ownerWorld != null && ownerWorld.IsCreated)
-        {
-            if (floorEntity != Entity.Null && manager.Exists(floorEntity))
-                manager.DestroyEntity(floorEntity);
-            if (stepEntity != Entity.Null && manager.Exists(stepEntity))
-                manager.DestroyEntity(stepEntity);
-        }
-        if (ground.IsCreated)
-            ground.Dispose();
+        ReleaseScope();
         if (WriteTelemetry && telemetry != null)
         {
             Directory.CreateDirectory("Temp/sa");

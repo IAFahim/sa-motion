@@ -30,6 +30,21 @@ namespace SA.Reactions
 
         static void Control(EntityManager manager, Entity rig, float dt)
         {
+            if (!HasUnitRootScale(manager, rig))
+            {
+                if (manager.HasComponent<RagdollGetUp>(rig))
+                {
+                    var getUp = manager.GetComponentData<RagdollGetUp>(rig);
+                    if (getUp.Decision != GetUpDecision.NonUnitScale)
+                    {
+                        getUp.Decision = GetUpDecision.NonUnitScale;
+                        getUp.Warned = 1;
+                        manager.SetComponentData(rig, getUp);
+                        Report(manager, rig, getUp.Decision, "");
+                    }
+                }
+                return;
+            }
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
             var bodies = manager.GetBuffer<RagdollBody>(rig).ToNativeArray(Allocator.Temp);
             var specs = manager.GetBuffer<RagdollRoleSpec>(rig).ToNativeArray(Allocator.Temp);
@@ -54,6 +69,21 @@ namespace SA.Reactions
             var balanced = ragdoll.Mode == RagdollMode.Tracking && manager.HasComponent<BalanceControl>(rig) && manager.GetComponentData<BalanceControl>(rig).Enabled != 0 && manager.GetComponentData<BalanceControl>(rig).Ready != 0;
             var tone = ragdoll.Mode == RagdollMode.Limp ? ragdoll.LimpTone : ragdoll.Strength;
             WriteTargets(manager, rig, balanced ? 0f : ragdoll.Strength, balanced ? 0f : tone, bodies, specs);
+        }
+
+        internal static bool HasUnitRootScale(EntityManager manager, Entity rig)
+        {
+            const float tolerance = 1e-4f;
+            if (!manager.HasComponent<LocalTransform>(rig) || !manager.HasComponent<LocalToWorld>(rig)
+                || !(math.abs(manager.GetComponentData<LocalTransform>(rig).Scale - 1f) <= tolerance))
+                return false;
+            var basis = manager.GetComponentData<LocalToWorld>(rig).Value;
+            var x = basis.c0.xyz;
+            var y = basis.c1.xyz;
+            var z = basis.c2.xyz;
+            return math.all(math.abs(new float3(math.lengthsq(x), math.lengthsq(y), math.lengthsq(z)) - 1f) <= tolerance)
+                && math.all(math.abs(new float3(math.dot(x, y), math.dot(y, z), math.dot(z, x))) <= tolerance)
+                && math.dot(math.cross(x, y), z) > 0f;
         }
 
         const float LocalShare = 0.4f;
@@ -589,6 +619,9 @@ namespace SA.Reactions
                     UnityEngine.Debug.LogWarning(who + "stays down: the get-up clip's first frame does not fit where the body lies. The root would move " + Metres(getUp.RootMove)
                         + " (Get Up Max Root Move " + Metres(getUp.MaxRootMove) + ") and the pelvis height differs by " + Metres(getUp.PelvisHeightError)
                         + " (Get Up Max Pelvis Height Error " + Metres(getUp.MaxPelvisHeightError) + ").");
+                    break;
+                case GetUpDecision.NonUnitScale:
+                    UnityEngine.Debug.LogWarning(who + "cannot control its bodies without a unit-scale rig root. Restore unit local and world scale to resume.");
                     break;
                 case GetUpDecision.Unsupported:
                     UnityEngine.Debug.LogWarning(who + "cannot play its get-up clip, so it blends back to the animation where it stood: " + reason);

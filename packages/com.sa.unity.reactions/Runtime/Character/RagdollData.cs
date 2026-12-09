@@ -24,7 +24,7 @@ namespace SA.Reactions
         public byte JointMode;
     }
 
-    public enum GetUpDecision : byte { None, GettingUp, Finished, FaceDown, OnItsSide, NoFit, Unsupported, Interrupted, KnockedDown }
+    public enum GetUpDecision : byte { None, GettingUp, Finished, FaceDown, OnItsSide, NoFit, Unsupported, Interrupted, KnockedDown, NonUnitScale }
 
     public struct RagdollGetUp : IComponentData
     {
