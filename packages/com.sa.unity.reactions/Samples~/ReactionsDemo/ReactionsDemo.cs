@@ -28,7 +28,7 @@ public class ReactionsDemo : MonoBehaviour
     public string InPlaceMaskName = "InPlace";
     public string UpperBodyMaskName = "UpperBody";
     public bool UseMasks = true;
-    [Tooltip("Stop Play mode by itself after this many seconds of game time. 0 means never.")]
+    [Tooltip("Stop standalone sample Play mode after this many seconds. Shared scenes never stop the host. 0 means never.")]
     public float StopAfterSeconds;
     [Tooltip("The visible floor. The physics ground is built from its position, tilt and size, so characters stand on what you see. Found by the name Floor when empty.")]
     public Transform Floor;
@@ -38,10 +38,14 @@ public class ReactionsDemo : MonoBehaviour
     Entity ownedStep;
     Entity borrowedStep;
     PhysicsStep previousStep;
+    PhysicsStep appliedStep;
     FixedStepSimulationSystemGroup fixedStep;
     float previousTimestep;
+    float appliedTimestep;
     int previousFrameRate;
     int previousVSync;
+    int appliedFrameRate;
+    int appliedVSync;
     bool ownsScope;
     bool ownsStandalonePhysics;
     bool ownsRagdollQuery;
@@ -97,6 +101,8 @@ public class ReactionsDemo : MonoBehaviour
     {
         Application.targetFrameRate = 60;
         QualitySettings.vSyncCount = 0;
+        appliedFrameRate = Application.targetFrameRate;
+        appliedVSync = QualitySettings.vSyncCount;
         DisableSystems(ownerWorld);
         if (HighRatePhysics)
         {
@@ -106,21 +112,23 @@ public class ReactionsDemo : MonoBehaviour
                 previousTimestep = existing.Timestep;
                 fixedStep = existing;
                 fixedStep.Timestep = 1f / 480f;
+                appliedTimestep = fixedStep.Timestep;
             }
         }
-        var step = PhysicsStep.Default;
+        using var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep));
+        if (!stepQuery.IsEmptyIgnoreFilter)
+        {
+            borrowedStep = stepQuery.GetSingletonEntity();
+            previousStep = manager.GetComponentData<PhysicsStep>(borrowedStep);
+        }
+        var step = borrowedStep == Entity.Null ? PhysicsStep.Default : previousStep;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
-        using var stepQuery = manager.CreateEntityQuery(typeof(PhysicsStep));
-        if (stepQuery.IsEmptyIgnoreFilter)
+        appliedStep = step;
+        if (borrowedStep == Entity.Null)
             ownedStep = manager.CreateSingleton(step);
         else
-        {
-            var entity = stepQuery.GetSingletonEntity();
-            previousStep = manager.GetComponentData<PhysicsStep>(entity);
-            borrowedStep = entity;
-            manager.SetComponentData(entity, step);
-        }
+            manager.SetComponentData(borrowedStep, step);
     }
 
     void CreateDemoResources()
@@ -147,9 +155,11 @@ public class ReactionsDemo : MonoBehaviour
         CreateStandingSurface(visual);
     }
 
+    bool HasExclusiveScene() => demoSubScene != null && SceneManager.sceneCount == 1 && SceneManager.GetActiveScene() == gameObject.scene;
+
     bool CanClaimStandalonePhysics()
     {
-        if (demoSubScene == null || SceneManager.sceneCount != 1 || SceneManager.GetActiveScene() != gameObject.scene)
+        if (!HasExclusiveScene())
             return false;
         using var physics = manager.CreateEntityQuery(new EntityQueryDesc
         {
@@ -197,7 +207,7 @@ public class ReactionsDemo : MonoBehaviour
     void SceneChanged(Scene scene)
     {
         FindDemoSubScene();
-        if (ownsStandalonePhysics && (demoSubScene == null || SceneManager.sceneCount != 1 || SceneManager.GetActiveScene() != gameObject.scene))
+        if (ownsStandalonePhysics && !HasExclusiveScene())
             ReleaseStandalonePhysics();
     }
 
@@ -296,26 +306,43 @@ public class ReactionsDemo : MonoBehaviour
             if (ownerWorld != null && ownerWorld.IsCreated)
             {
                 manager.CompleteAllTrackedJobs();
-                if (borrowedStep != Entity.Null && manager.Exists(borrowedStep) && manager.HasComponent<PhysicsStep>(borrowedStep))
-                    manager.SetComponentData(borrowedStep, previousStep);
-                if (fixedStep != null && ReferenceEquals(ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>(), fixedStep))
+                RestoreBorrowedStep();
+                if (fixedStep != null && ReferenceEquals(ownerWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>(), fixedStep)
+                    && fixedStep.Timestep == appliedTimestep)
                     fixedStep.Timestep = previousTimestep;
                 foreach (var saved in disabled)
                     if (ownerWorld.Unmanaged.GetExistingUnmanagedSystem(saved.Type) == saved.Handle)
                         ownerWorld.Unmanaged.ResolveSystemStateRef(saved.Handle).Enabled = true;
                 if (floorEntity != Entity.Null && manager.Exists(floorEntity))
                     manager.DestroyEntity(floorEntity);
-                if (ownedStep != Entity.Null && manager.Exists(ownedStep))
+                if (ownedStep != Entity.Null && manager.Exists(ownedStep) && manager.HasComponent<PhysicsStep>(ownedStep)
+                    && manager.GetComponentData<PhysicsStep>(ownedStep).Equals(appliedStep))
                     manager.DestroyEntity(ownedStep);
             }
         }
         finally
         {
-            Application.targetFrameRate = previousFrameRate;
-            QualitySettings.vSyncCount = previousVSync;
+            if (Application.targetFrameRate == appliedFrameRate)
+                Application.targetFrameRate = previousFrameRate;
+            if (QualitySettings.vSyncCount == appliedVSync)
+                QualitySettings.vSyncCount = previousVSync;
             if (ground.IsCreated)
                 ground.Dispose();
         }
+    }
+
+    void RestoreBorrowedStep()
+    {
+        if (borrowedStep == Entity.Null || !manager.Exists(borrowedStep) || !manager.HasComponent<PhysicsStep>(borrowedStep))
+            return;
+        var before = manager.GetComponentData<PhysicsStep>(borrowedStep);
+        var step = before;
+        if (step.SubstepCount == appliedStep.SubstepCount)
+            step.SubstepCount = previousStep.SubstepCount;
+        if (step.SolverIterationCount == appliedStep.SolverIterationCount)
+            step.SolverIterationCount = previousStep.SolverIterationCount;
+        if (!step.Equals(before))
+            manager.SetComponentData(borrowedStep, step);
     }
 
     void ReleaseScope()
@@ -359,8 +386,10 @@ public class ReactionsDemo : MonoBehaviour
 
     void Update()
     {
+        if (ownsStandalonePhysics && !HasExclusiveScene())
+            ReleaseStandalonePhysics();
         clock += Time.deltaTime;
-        if (StopAfterSeconds > 0f && clock >= StopAfterSeconds)
+        if (ownsStandalonePhysics && StopAfterSeconds > 0f && clock >= StopAfterSeconds)
             StopPlaying();
         var cycle = clock % CycleSeconds;
         if (!RefreshOwnedSections())
@@ -548,7 +577,7 @@ public class ReactionsDemo : MonoBehaviour
         Label(new Rect(20, 14, 900, 30), "SA: inertialized transitions (left)  |  automatic active ragdoll (right)", style);
         var small = new GUIStyle(GUI.skin.label) { fontSize = 14 };
         Label(new Rect(20, 44, 900, 24), "keys 1 shove   2 front shove   3 head hit   4 knockdown", small);
-        if (StopAfterSeconds > 0f)
+        if (ownsStandalonePhysics && HasExclusiveScene() && StopAfterSeconds > 0f)
             Label(new Rect(20, 100, 1100, 24), "Play mode will stop by itself at " + StopAfterSeconds.ToString("F0") + " s. Set Stop After Seconds on Reactions Demo to 0 to turn this off.", small);
         if (clock - lastHit < 2f)
             Label(new Rect(20, 70, 900, 28), "hit: " + lastHitLabel, style);

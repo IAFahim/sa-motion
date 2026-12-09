@@ -1,16 +1,19 @@
 using System;
+using System.IO;
 using NUnit.Framework;
 using SA.Reactions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
 namespace SA.Reactions.Samples.Tests.Editor
 {
     public class ReactionsDemoUalTestSetup : IPrebuildSetup, IPostBuildCleanup
     {
-        const string ScratchKey = "SA.Reactions.Samples.GetUp.ScratchFolder";
+        internal const string ScratchKey = "SA.Reactions.Samples.GetUp.ScratchFolder";
+        const string ScratchPrefix = "Assets/_SAReactionsDemoTest-";
         const string SceneName = "/ReactionsDemoUAL.unity";
 
         internal static string CreateScratch()
@@ -19,39 +22,43 @@ namespace SA.Reactions.Samples.Tests.Editor
             return string.IsNullOrEmpty(guid) ? throw new InvalidOperationException("Could not create the demo test folder.") : guid;
         }
 
-        internal static void DeleteScratch(string guid)
+        static string ScratchPath(string guid)
         {
             if (string.IsNullOrEmpty(guid))
-                return;
+                return "";
             var path = AssetDatabase.GUIDToAssetPath(guid);
-            if (AssetDatabase.IsValidFolder(path))
-                AssetDatabase.DeleteAsset(path);
+            return !string.IsNullOrEmpty(path) && path.StartsWith(ScratchPrefix, StringComparison.Ordinal)
+                && Guid.TryParseExact(path.Substring(ScratchPrefix.Length), "N", out _) ? path : "";
+        }
+
+        internal static void DeleteScratch(string guid)
+        {
+            var path = ScratchPath(guid);
+            if (string.IsNullOrEmpty(path) || !AssetDatabase.IsValidFolder(path))
+                return;
+            for (var i = 0; i < SceneManager.sceneCount; i++)
+            {
+                var scene = SceneManager.GetSceneAt(i);
+                if (scene.isLoaded && scene.path.StartsWith(path + "/", StringComparison.Ordinal))
+                    return;
+            }
+            AssetDatabase.DeleteAsset(path);
         }
 
         public void Setup()
         {
             var cached = SessionState.GetString(ScratchKey, "");
-            if (!string.IsNullOrEmpty(cached) && AssetDatabase.LoadAssetAtPath<SceneAsset>(AssetDatabase.GUIDToAssetPath(cached) + SceneName) != null)
+            var previous = ScratchPath(cached);
+            if (!string.IsNullOrEmpty(previous) && AssetDatabase.LoadAssetAtPath<SceneAsset>(previous + SceneName) != null)
                 return;
-
-            var bootstrap = EditorSceneManager.GetActiveScene().path;
+            DeleteScratch(cached);
             var guid = CreateScratch();
             SessionState.SetString(ScratchKey, guid);
             try
             {
-                try
-                {
-                    var result = ReactionsDemoBuilder.BuildUal(AssetDatabase.GUIDToAssetPath(guid) + "/");
-                    if (!result.StartsWith("built ", StringComparison.Ordinal))
-                        throw new InvalidOperationException("SA: PlayMode setup failed: " + result);
-                    AssetDatabase.SaveAssets();
-                    AssetDatabase.Refresh();
-                }
-                finally
-                {
-                    if (!string.IsNullOrEmpty(bootstrap))
-                        EditorSceneManager.OpenScene(bootstrap, OpenSceneMode.Single);
-                }
+                var result = ReactionsDemoBuilder.BuildUal(AssetDatabase.GUIDToAssetPath(guid) + "/");
+                if (!result.StartsWith("built ", StringComparison.Ordinal))
+                    throw new InvalidOperationException("SA: PlayMode setup failed: " + result);
             }
             catch
             {
@@ -76,7 +83,6 @@ namespace SA.Reactions.Samples.Tests.Editor
             var model = AssetDatabase.LoadAssetAtPath<GameObject>("Packages/com.humanoid.clips/Models/UAL1_Standard.fbx");
             if (model == null)
                 Assert.Ignore("Humanoid Clips package is not installed.");
-            var previous = EditorSceneManager.GetActiveScene().path;
             var guid = ReactionsDemoUalTestSetup.CreateScratch();
             var folder = AssetDatabase.GUIDToAssetPath(guid);
             try
@@ -118,12 +124,92 @@ namespace SA.Reactions.Samples.Tests.Editor
             }
             finally
             {
-                if (!string.IsNullOrEmpty(previous))
-                    EditorSceneManager.OpenScene(previous, OpenSceneMode.Single);
-                else
-                    EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
                 ReactionsDemoUalTestSetup.DeleteScratch(guid);
             }
         }
+
+        [Test]
+        public void ScratchBuildAndPrebuildPreserveDirtyOpenScenesAndLiveActiveHandle()
+        {
+            if (AssetDatabase.LoadAssetAtPath<GameObject>("Packages/com.humanoid.clips/Models/UAL1_Standard.fbx") == null)
+                Assert.Ignore("Humanoid Clips package is not installed.");
+            var original = SceneManager.GetActiveScene();
+            var saved = default(Scene);
+            var untitled = default(Scene);
+            var guid = ReactionsDemoUalTestSetup.CreateScratch();
+            var folder = AssetDatabase.GUIDToAssetPath(guid);
+            var key = ReactionsDemoUalTestSetup.ScratchKey;
+            var previousFixture = SessionState.GetString(key, "");
+            var setup = new ReactionsDemoUalTestSetup();
+            var setupStarted = false;
+            try
+            {
+                saved = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.IsTrue(SceneManager.SetActiveScene(saved));
+                var savedObject = new GameObject("Saved sentinel");
+                Assert.AreEqual(saved, savedObject.scene);
+                var path = folder + "/SavedSentinel.unity";
+                Assert.IsTrue(EditorSceneManager.SaveScene(saved, path));
+                var diskPath = Path.Combine(Path.GetDirectoryName(Application.dataPath), path);
+                var bytes = File.ReadAllBytes(diskPath);
+                var savedPosition = new Vector3(7f, 8f, 9f);
+                savedObject.transform.position = savedPosition;
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(saved));
+
+                untitled = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                Assert.IsTrue(SceneManager.SetActiveScene(untitled));
+                var untitledObject = new GameObject("Untitled sentinel");
+                Assert.AreEqual(untitled, untitledObject.scene);
+                var unsavedPosition = new Vector3(3f, 4f, 5f);
+                untitledObject.transform.position = unsavedPosition;
+                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(untitled));
+                var before = OpenScenes();
+
+                Assert.That(ReactionsDemoBuilder.BuildUal(folder + "/Direct/"), Does.StartWith("built "));
+                VerifyPreserved();
+
+                SessionState.EraseString(key);
+                setupStarted = true;
+                setup.Setup();
+                VerifyPreserved();
+
+                void VerifyPreserved()
+                {
+                    CollectionAssert.AreEqual(before, OpenScenes());
+                    Assert.AreEqual(untitled, SceneManager.GetActiveScene());
+                    Assert.IsTrue(saved.isLoaded && saved.isDirty);
+                    Assert.IsTrue(untitled.isLoaded && untitled.isDirty);
+                    Assert.AreEqual(path, saved.path);
+                    Assert.IsEmpty(untitled.path);
+                    Assert.AreEqual(savedPosition, savedObject.transform.position);
+                    Assert.AreEqual(unsavedPosition, untitledObject.transform.position);
+                    CollectionAssert.AreEqual(bytes, File.ReadAllBytes(diskPath), "The open dirty saved scene was written.");
+                }
+            }
+            finally
+            {
+                if (setupStarted)
+                {
+                    setup.Cleanup();
+                    SessionState.SetString(key, previousFixture);
+                }
+                if (original.IsValid() && original.isLoaded)
+                    SceneManager.SetActiveScene(original);
+                if (untitled.IsValid() && untitled.isLoaded)
+                    EditorSceneManager.CloseScene(untitled, true);
+                if (saved.IsValid() && saved.isLoaded)
+                    EditorSceneManager.CloseScene(saved, true);
+                ReactionsDemoUalTestSetup.DeleteScratch(guid);
+            }
+        }
+
+        static Scene[] OpenScenes()
+        {
+            var scenes = new Scene[SceneManager.sceneCount];
+            for (var i = 0; i < scenes.Length; i++)
+                scenes[i] = SceneManager.GetSceneAt(i);
+            return scenes;
+        }
+
     }
 }

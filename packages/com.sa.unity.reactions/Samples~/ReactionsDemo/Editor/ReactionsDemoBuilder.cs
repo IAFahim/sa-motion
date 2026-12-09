@@ -7,6 +7,7 @@ using Unity.Scenes;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 public static class ReactionsDemoBuilder
 {
@@ -40,7 +41,10 @@ public static class ReactionsDemoBuilder
         }
         var result = build();
         if (result.StartsWith("built ", StringComparison.Ordinal))
+        {
+            EditorSceneManager.OpenScene(path);
             Debug.Log("SA: " + result);
+        }
         else
             Debug.LogWarning("SA: " + result);
     }
@@ -103,69 +107,124 @@ public static class ReactionsDemoBuilder
     {
         var subPath = directory + name + "Sub.unity";
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath) == null)
-        {
-            var subScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-            Place(ragdoll, subScene, new Vector3(-1f, 0f, 0f));
-            Place(inertial, subScene, new Vector3(1.4f, 0f, 0f));
-            EditorSceneManager.SaveScene(subScene, subPath);
-        }
-        var main = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
-        foreach (var root in main.GetRootGameObjects())
-        {
-            if (root.TryGetComponent(out Light light) && light.type == LightType.Directional)
-                root.transform.rotation = Quaternion.Euler(48f, 155f, 0f);
-            if (root.name == "Main Camera")
+            InOwnedScene(NewSceneSetup.EmptyScene, sub =>
             {
-                root.transform.position = new Vector3(0.2f, 1.25f, 5.4f);
-                root.transform.rotation = Quaternion.LookRotation(new Vector3(0.2f, 0.95f, 0f) - root.transform.position);
-                root.GetComponent<Camera>().fieldOfView = 38f;
+                Place(ragdoll, sub, new Vector3(-1f, 0f, 0f));
+                Place(inertial, sub, new Vector3(1.4f, 0f, 0f));
+                SaveOwnedScene(sub, subPath);
+                return true;
+            });
+        var subAsset = AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath);
+        if (subAsset == null)
+        {
+            AssetDatabase.ImportAsset(subPath, ImportAssetOptions.ForceSynchronousImport);
+            subAsset = AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath);
+            if (subAsset == null)
+                throw new InvalidOperationException("Could not load the newly saved sample subscene.");
+        }
+        var path = directory + name + ".unity";
+        InOwnedScene(NewSceneSetup.DefaultGameObjects, main =>
+        {
+            foreach (var root in main.GetRootGameObjects())
+            {
+                if (root.TryGetComponent(out Light light) && light.type == LightType.Directional)
+                    root.transform.rotation = Quaternion.Euler(48f, 155f, 0f);
+                if (root.name == "Main Camera")
+                {
+                    root.transform.position = new Vector3(0.2f, 1.25f, 5.4f);
+                    root.transform.rotation = Quaternion.LookRotation(new Vector3(0.2f, 0.95f, 0f) - root.transform.position);
+                    root.GetComponent<Camera>().fieldOfView = 38f;
+                }
+            }
+            var floor = InScene(GameObject.CreatePrimitive(PrimitiveType.Plane), main);
+            floor.name = "Floor";
+            floor.transform.localScale = new Vector3(2f, 1f, 2f);
+            UnityEngine.Object.DestroyImmediate(floor.GetComponent<Collider>());
+            var materialPath = directory + "Floor.mat";
+            var material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
+            if (material == null)
+            {
+                material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+                material.SetColor("_BaseColor", new Color(0.33f, 0.36f, 0.4f));
+                AssetDatabase.CreateAsset(material, materialPath);
+            }
+            floor.GetComponent<MeshRenderer>().sharedMaterial = material;
+            var holder = InScene(new GameObject("Subscene"), main);
+            var sub = holder.AddComponent<SubScene>();
+            sub.SceneAsset = subAsset;
+            sub.AutoLoadScene = true;
+            var demo = InScene(new GameObject("Reactions Demo"), main).AddComponent<ReactionsDemo>();
+            configure(demo);
+            SaveOwnedScene(main, path);
+            return true;
+        });
+        return "built " + path;
+    }
+
+    static T InOwnedScene<T>(NewSceneSetup setup, Func<Scene, T> build)
+    {
+        var previous = SceneManager.GetActiveScene();
+        if (!previous.IsValid() || !previous.isLoaded)
+            throw new InvalidOperationException("An active Editor scene is required before creating sample scratch scenes.");
+        var scratch = default(Scene);
+        try
+        {
+            scratch = EditorSceneManager.NewScene(setup, NewSceneMode.Additive);
+            if (!scratch.IsValid() || !scratch.isLoaded || !SceneManager.SetActiveScene(scratch))
+                throw new InvalidOperationException("Could not open an additive sample scratch scene.");
+            return build(scratch);
+        }
+        finally
+        {
+            try
+            {
+                if (previous.IsValid() && previous.isLoaded)
+                    SceneManager.SetActiveScene(previous);
+            }
+            finally
+            {
+                if (scratch.IsValid() && scratch.isLoaded)
+                    EditorSceneManager.CloseScene(scratch, true);
             }
         }
-        var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
-        floor.name = "Floor";
-        floor.transform.localScale = new Vector3(2f, 1f, 2f);
-        UnityEngine.Object.DestroyImmediate(floor.GetComponent<Collider>());
-        var materialPath = directory + "Floor.mat";
-        var material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
-        if (material == null)
-        {
-            material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            material.SetColor("_BaseColor", new Color(0.33f, 0.36f, 0.4f));
-            AssetDatabase.CreateAsset(material, materialPath);
-        }
-        floor.GetComponent<MeshRenderer>().sharedMaterial = material;
-        var holder = new GameObject("Subscene");
-        var sub = holder.AddComponent<SubScene>();
-        sub.SceneAsset = AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath);
-        sub.AutoLoadScene = true;
-        var demo = new GameObject("Reactions Demo").AddComponent<ReactionsDemo>();
-        configure(demo);
-        EditorSceneManager.SaveScene(main, directory + name + ".unity");
-        return "built " + main.path;
+    }
+
+    static void SaveOwnedScene(Scene scene, string path)
+    {
+        if (!EditorSceneManager.SaveScene(scene, path))
+            throw new InvalidOperationException("Could not save the sample scratch scene.");
+    }
+
+    static GameObject InScene(GameObject root, Scene scene)
+    {
+        if (root.scene != scene)
+            SceneManager.MoveGameObjectToScene(root, scene);
+        return root;
     }
 
     static GameObject MakeUalPrefab(string directory, GameObject model, string name, bool ragdoll)
     {
-        var instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
-        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-        instance.name = name;
-        var rig = CharacterSetup.Configure(instance);
-        var extra = AssetDatabase.LoadAssetAtPath<GameObject>(UalModels + "UAL2_Standard.fbx");
-        if (extra != null)
-            rig.AnimationLibraries.Add(extra);
-        rig.Engine = Engine.Cpu;
-        var clips = AnimationDiscovery.Clips(rig);
-        rig.Autoplay = clips.Find(clip => clip.name == "Idle_Loop");
-        rig.Inertialize = true;
-        rig.FootIK = !ragdoll;
-        if (ragdoll)
+        return InOwnedScene(NewSceneSetup.EmptyScene, scene =>
         {
-            var authoring = instance.AddComponent<RagdollAuthoring>();
-            WireUalGetUp(rig, authoring);
-        }
-        var saved = PrefabUtility.SaveAsPrefabAsset(instance, directory + name + ".prefab");
-        UnityEngine.Object.DestroyImmediate(instance);
-        return saved;
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(model, scene);
+            PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            instance.name = name;
+            var rig = CharacterSetup.Configure(instance);
+            var extra = AssetDatabase.LoadAssetAtPath<GameObject>(UalModels + "UAL2_Standard.fbx");
+            if (extra != null)
+                rig.AnimationLibraries.Add(extra);
+            rig.Engine = Engine.Cpu;
+            var clips = AnimationDiscovery.Clips(rig);
+            rig.Autoplay = clips.Find(clip => clip.name == "Idle_Loop");
+            rig.Inertialize = true;
+            rig.FootIK = !ragdoll;
+            if (ragdoll)
+            {
+                var authoring = instance.AddComponent<RagdollAuthoring>();
+                WireUalGetUp(rig, authoring);
+            }
+            return PrefabUtility.SaveAsPrefabAsset(instance, directory + name + ".prefab");
+        });
     }
 
     static void EnsureUalGetUp(string prefabPath)
@@ -223,20 +282,21 @@ public static class ReactionsDemoBuilder
 
     static GameObject MakePrefab(string directory, GameObject source, string name, AvatarMask upper, bool ragdoll)
     {
-        var instance = (GameObject)PrefabUtility.InstantiatePrefab(source);
-        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-        instance.name = name;
-        var rig = CharacterSetup.Configure(instance);
-        rig.Masks = new List<AvatarMask> { upper };
-        rig.InPlace = true;
-        rig.Inertialize = true;
-        rig.FootIK = !ragdoll;
-        if (ragdoll)
-            instance.AddComponent<RagdollAuthoring>();
-        var path = directory + name + ".prefab";
-        var asset = PrefabUtility.SaveAsPrefabAsset(instance, path);
-        UnityEngine.Object.DestroyImmediate(instance);
-        return asset;
+        return InOwnedScene(NewSceneSetup.EmptyScene, scene =>
+        {
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
+            PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+            instance.name = name;
+            var rig = CharacterSetup.Configure(instance);
+            rig.Masks = new List<AvatarMask> { upper };
+            rig.InPlace = true;
+            rig.Inertialize = true;
+            rig.FootIK = !ragdoll;
+            if (ragdoll)
+                instance.AddComponent<RagdollAuthoring>();
+            var path = directory + name + ".prefab";
+            return PrefabUtility.SaveAsPrefabAsset(instance, path);
+        });
     }
 
     static void Place(GameObject prefab, UnityEngine.SceneManagement.Scene scene, Vector3 position)
@@ -246,18 +306,18 @@ public static class ReactionsDemoBuilder
         if (go.GetComponent<RagdollAuthoring>() == null)
         {
             var ik = go.AddComponent<SA.IK.IKAuthoring>();
-            ik.HeadTarget = Target(go.name + " Head Target", position + new Vector3(0f, 1.7f, 2f), new Vector3(0.6f, 0.1f, 0f));
+            ik.HeadTarget = Target(scene, go.name + " Head Target", position + new Vector3(0f, 1.7f, 2f), new Vector3(0.6f, 0.1f, 0f));
             ik.HeadAngle = 45f;
             ik.ReachTargets = new List<SA.IK.LimbTarget>
             {
-                new SA.IK.LimbTarget { Limb = SA.IK.Limb.LeftArm, Target = Target(go.name + " Hand Target", position + new Vector3(-0.6f, 1.1f, 0.5f), new Vector3(0.1f, 0.15f, 0.1f)), Weight = 0.8f }
+                new SA.IK.LimbTarget { Limb = SA.IK.Limb.LeftArm, Target = Target(scene, go.name + " Hand Target", position + new Vector3(-0.6f, 1.1f, 0.5f), new Vector3(0.1f, 0.15f, 0.1f)), Weight = 0.8f }
             };
         }
     }
 
-    static Transform Target(string name, Vector3 position, Vector3 range)
+    static Transform Target(Scene scene, string name, Vector3 position, Vector3 range)
     {
-        var target = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        var target = InScene(GameObject.CreatePrimitive(PrimitiveType.Sphere), scene);
         target.name = name;
         target.transform.position = position;
         target.transform.localScale = Vector3.one * 0.06f;

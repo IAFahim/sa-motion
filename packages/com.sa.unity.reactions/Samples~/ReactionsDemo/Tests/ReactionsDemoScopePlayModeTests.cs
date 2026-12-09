@@ -433,4 +433,140 @@ namespace SA.Reactions.Samples.Tests
         }
     }
 
+
+    [PrebuildSetup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
+    [PostBuildCleanup("SA.Reactions.Samples.Tests.Editor.ReactionsDemoUalTestSetup")]
+    public class ReactionsDemoStandalonePlayModeTests
+    {
+        World previousWorld;
+        World world;
+        Scene additive;
+        GameObject holder;
+        int previousFrameRate;
+        int previousVSync;
+        bool captured;
+
+        [UnityTest]
+        public IEnumerator StandaloneAddsFloorThenYieldsToAdditiveHostChanges() => Exercise(true);
+
+        [UnityTest]
+        public IEnumerator StandaloneRemovesItsUnchangedOwnedStepDuringAdditiveLoad() => Exercise(false);
+
+        IEnumerator Exercise(bool borrowed)
+        {
+#if !UNITY_EDITOR
+            Assert.Ignore("Uses the generated UAL SubScene asset.");
+            yield break;
+#else
+            Assert.AreEqual(1, SceneManager.sceneCount, "Run the standalone witness with one clean native bootstrap scene.");
+            var guid = SessionState.GetString("SA.Reactions.Samples.GetUp.ScratchFolder", "");
+            Assert.IsNotEmpty(guid);
+            var asset = AssetDatabase.LoadAssetAtPath<SceneAsset>(AssetDatabase.GUIDToAssetPath(guid) + "/ReactionsDemoUALSub.unity");
+            Assert.IsNotNull(asset);
+
+            previousWorld = World.DefaultGameObjectInjectionWorld;
+            previousFrameRate = Application.targetFrameRate;
+            previousVSync = QualitySettings.vSyncCount;
+            captured = true;
+            world = new World("SA.Reactions.DemoStandalone");
+            World.DefaultGameObjectInjectionWorld = world;
+            world.GetOrCreateSystem<SceneSystem>();
+            var group = world.GetOrCreateSystemManaged<FixedStepSimulationSystemGroup>();
+            group.Timestep = 1f / 83f;
+            var originalTimestep = group.Timestep;
+            Application.targetFrameRate = 46;
+            QualitySettings.vSyncCount = 1;
+
+            var manager = world.EntityManager;
+            var original = PhysicsStep.Default;
+            original.Gravity = new float3(.11f, -7f, 0f);
+            original.SubstepCount = 3;
+            original.SolverIterationCount = 11;
+            var borrowedStep = borrowed ? manager.CreateSingleton(original) : Entity.Null;
+
+            holder = new GameObject("SA.Reactions.StandaloneWitness");
+            holder.SetActive(false);
+            var sub = holder.AddComponent<SubScene>();
+            sub.SceneAsset = asset;
+            sub.AutoLoadScene = true;
+            var demo = holder.AddComponent<ReactionsDemo>();
+            demo.Scripted = false;
+            demo.WriteTelemetry = false;
+            demo.HighRatePhysics = true;
+            demo.DisabledSystems = Array.Empty<string>();
+            demo.Floor = holder.transform;
+            holder.SetActive(true);
+            using var colliders = manager.CreateEntityQuery(typeof(PhysicsCollider));
+            using var steps = manager.CreateEntityQuery(typeof(PhysicsStep));
+            for (var i = 0; i < 5 && colliders.IsEmptyIgnoreFilter; i++)
+                yield return null;
+
+            Assert.AreEqual(1, colliders.CalculateEntityCount(), "The standalone sample did not create its support.");
+            Assert.AreEqual(1, steps.CalculateEntityCount(), "The standalone sample did not configure its step.");
+            Assert.AreEqual(60, Application.targetFrameRate);
+            Assert.AreEqual(0, QualitySettings.vSyncCount);
+            Assert.AreEqual(1f / 480f, group.Timestep);
+            var stepEntity = steps.GetSingletonEntity();
+            var floorEntity = colliders.GetSingletonEntity();
+            var laterTimestep = originalTimestep;
+            var laterStep = manager.GetComponentData<PhysicsStep>(stepEntity);
+            Assert.AreEqual(1, laterStep.SubstepCount);
+            Assert.AreEqual(8, laterStep.SolverIterationCount);
+
+            if (borrowed)
+            {
+                Assert.AreEqual(borrowedStep, stepEntity);
+                Assert.AreEqual(original.Gravity, laterStep.Gravity);
+                Application.targetFrameRate = 31;
+                group.Timestep = 1f / 71f;
+                laterTimestep = group.Timestep;
+                laterStep.Gravity = new float3(.4f, -5f, .2f);
+                laterStep.SubstepCount = 2;
+                manager.SetComponentData(stepEntity, laterStep);
+            }
+            additive = SceneManager.CreateScene("SA.Reactions.StandaloneWitness.Host");
+            demo.StopAfterSeconds = 0.001f;
+            yield return null;
+            yield return null;
+
+            Assert.IsFalse(manager.Exists(floorEntity), "An additive host must not inherit the demo collider.");
+            Assert.AreEqual(0, colliders.CalculateEntityCount());
+            Assert.AreEqual(borrowed ? 31 : 46, Application.targetFrameRate);
+            Assert.AreEqual(1, QualitySettings.vSyncCount);
+            Assert.AreEqual(laterTimestep, group.Timestep);
+            if (borrowed)
+            {
+                Assert.AreEqual(stepEntity, steps.GetSingletonEntity());
+                laterStep.SolverIterationCount = original.SolverIterationCount;
+                Assert.AreEqual(laterStep, manager.GetComponentData<PhysicsStep>(stepEntity));
+            }
+            else
+            {
+                Assert.IsFalse(manager.Exists(stepEntity));
+                Assert.AreEqual(0, steps.CalculateEntityCount());
+            }
+#endif
+        }
+
+        [UnityTearDown]
+        public IEnumerator TearDown()
+        {
+            if (!captured)
+                yield break;
+            if (holder != null)
+            {
+                UnityEngine.Object.Destroy(holder);
+                yield return null;
+            }
+            if (additive.IsValid() && additive.isLoaded)
+                yield return SceneManager.UnloadSceneAsync(additive);
+            World.DefaultGameObjectInjectionWorld = previousWorld;
+            if (world != null && world.IsCreated)
+                world.Dispose();
+            Application.targetFrameRate = previousFrameRate;
+            QualitySettings.vSyncCount = previousVSync;
+            captured = false;
+        }
+    }
+
 }
