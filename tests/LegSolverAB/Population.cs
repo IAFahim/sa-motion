@@ -1,7 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Linq;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -99,37 +97,28 @@ public sealed class Population : Probe
 
     public void Hash(IncrementalHash h)
     {
-        Append(rigs, h); Append(states, h); Append(poses, h);
-    }
+        if (Unsafe.SizeOf<LegRigState>() != 20 || Unsafe.SizeOf<LegState>() != 268 || Unsafe.SizeOf<LegPose>() != 80 ||
+            Advance(ref rigs[0], ref rigs[0].Weight) != 4 || Advance(ref poses[0], ref poses[0].Solved) != 77)
+            throw new InvalidOperationException("Leg receipt layout changed.");
 
-    static void Append<T>(T[] rows, IncrementalHash h) where T : unmanaged
-    {
-        var bytes = MemoryMarshal.AsBytes(rows.AsSpan());
-        if (Padding<T>.Indices.Length == 0) { h.AppendData(bytes); return; }
-        var copy = bytes.ToArray();
-        for (int i = 0; i < copy.Length; i += Unsafe.SizeOf<T>())
-            foreach (int pad in Padding<T>.Indices) copy[i + pad] = 0;
-        h.AppendData(copy);
-    }
-
-    static class Padding<T> where T : unmanaged
-    {
-        public static readonly int[] Indices = Find();
-        static int[] Find()
+        Span<byte> zeros = stackalloc byte[3];
+        zeros.Clear();
+        var rigBytes = MemoryMarshal.AsBytes(rigs.AsSpan());
+        for (int i = 0; i < rigBytes.Length; i += 20)
         {
-            bool[] present = new bool[Unsafe.SizeOf<T>()];
-            void Visit(Type t, int offset)
-            {
-                if (t == typeof(float) || t == typeof(uint) || t == typeof(byte))
-                {
-                    Array.Fill(present, true, offset, Marshal.SizeOf(t)); return;
-                }
-                if (!t.IsLayoutSequential || t.IsPrimitive || t.IsEnum) throw new NotSupportedException(t.FullName);
-                foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-                    Visit(f.FieldType, offset + (int)Marshal.OffsetOf(t, f.Name));
-            }
-            Visit(typeof(T), 0);
-            return Enumerable.Range(0, present.Length).Where(i => !present[i]).ToArray();
+            h.AppendData(rigBytes.Slice(i, 1));
+            h.AppendData(zeros);
+            h.AppendData(rigBytes.Slice(i + 4, 16));
+        }
+        h.AppendData(MemoryMarshal.AsBytes(states.AsSpan()));
+        var poseBytes = MemoryMarshal.AsBytes(poses.AsSpan());
+        for (int i = 0; i < poseBytes.Length; i += 80)
+        {
+            h.AppendData(poseBytes.Slice(i, 78));
+            h.AppendData(zeros[..2]);
         }
     }
+
+    static nint Advance<T, U>(ref T value, ref U field) where T : unmanaged where U : unmanaged =>
+        Unsafe.ByteOffset(ref Unsafe.As<T, byte>(ref value), ref Unsafe.As<U, byte>(ref field));
 }
