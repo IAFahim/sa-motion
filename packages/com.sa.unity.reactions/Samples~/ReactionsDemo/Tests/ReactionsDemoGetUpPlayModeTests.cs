@@ -252,7 +252,7 @@ namespace SA.Reactions.Samples.Tests
 
             Debug.Log(bakedReceipt);
 
-            demo.Hit(Role.Torso, new float3(-0.25f, 0.2f, -1f), 330f, "knockdown back");
+            demo.Hit(Role.Torso, new float3(0f, 0.2f, -1f), 330f, "knockdown back");
             var sawLimp = false;
             var enteredGetUp = false;
             var finishedGetUp = false;
