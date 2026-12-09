@@ -5,5 +5,6 @@ public interface Probe
     long Solve();
     void Hash(IncrementalHash hash);
     double Planted();
+    void AssertSolved();
     void FlipContact();
 }

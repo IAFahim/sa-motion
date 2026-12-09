@@ -38,6 +38,7 @@ class Trial
             for (int f = 0; f < 180; ++f)
             {
                 a.Drive(f); b.Drive(f); a.Solve(); b.Solve();
+                a.AssertSolved(); b.AssertSolved();
                 a.Hash(ha); b.Hash(hb);
                 if (!ha.GetHashAndReset().SequenceEqual(hb.GetHashAndReset()))
                     throw new InvalidDataException($"State mismatch: {variant}, legs={legs}, terrain={terrain}, frame={f}.");
@@ -74,6 +75,7 @@ class Trial
             contact += a.Planted();
         }
         if (contact <= 0 || contact >= n) throw new InvalidDataException("No mixed-contact gait.");
+        a.AssertSolved(); b.AssertSolved();
         a.Hash(ha); b.Hash(hb);
         if (!ha.GetHashAndReset().SequenceEqual(hb.GetHashAndReset()))
             throw new InvalidDataException("Timed trajectory diverged.");

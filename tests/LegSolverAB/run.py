@@ -14,6 +14,9 @@ def run(cmd, **kw):
         raise RuntimeError(f'{cmd[0]} exited {p.returncode}:\n{p.stdout}')
     return p.stdout.strip()
 
+def lf(path):
+    return path.read_bytes().replace(b'\r\n',b'\n')
+
 def cpu():
     if sys.platform == 'linux':
         m = re.search(r'^model name\s*:\s*(.+)$',Path('/proc/cpuinfo').read_text(),re.M)
@@ -41,7 +44,7 @@ def main():
     files=sorted((p for p in src.rglob('*.cs') if not {'bin','obj'}.intersection(p.relative_to(src).parts)), key=lambda p:p.relative_to(src).as_posix())
     h=hashlib.sha256()
     for p in files:
-        h.update(p.relative_to(src).as_posix().encode()+b'\x00'+hashlib.sha256(p.read_bytes().replace(b'\r\n',b'\n')).digest())
+        h.update(p.relative_to(src).as_posix().encode()+b'\x00'+hashlib.sha256(lf(p)).digest())
     if git('rev-parse','HEAD:src/SA.Motion')!=TREE or h.hexdigest()!=SOURCE:
         raise ValueError('Core source changed; rebase candidate patches and validate before benchmarking.')
     dotnet=shutil.which('dotnet')
@@ -69,9 +72,11 @@ def main():
             for rel in edited:
                 p=root/'src/SA.Motion'/rel
                 p.parent.mkdir(exist_ok=True,parents=True)
-                p.write_bytes((src/rel).read_bytes().replace(b'\r\n',b'\n'))
+                p.write_bytes(lf(src/rel))
             if edited:
-                run(['git','apply','--no-index','--whitespace=error',str(HERE/'candidates'/(name+'.patch'))],cwd=root,
+                patch=d/(name+'.patch')
+                patch.write_bytes(lf(HERE/'candidates'/patch.name))
+                run(['git','apply','--no-index','--whitespace=error',str(patch)],cwd=root,
                     env={**os.environ,'GIT_CEILING_DIRECTORIES':str(d)})
             build(name,[*(root/'src/SA.Motion'/p.relative_to(src) if p.relative_to(src).as_posix() in edited else p for p in files),HERE/'Population.cs'],links=[probe])
         aliases=['baseline','identical','cache','axis','operators']

@@ -77,6 +77,17 @@ public sealed class Population : Probe
         return Stopwatch.GetTimestamp() - start;
     }
 
+    public void AssertSolved()
+    {
+        for (int i = 0; i < poses.Length; i++)
+        {
+            ref readonly var p = ref poses[i];
+            if (p.Solved != 1 || !p.Ankle.IsFinite || !p.Contact.IsFinite || !Scalar.IsFinite(p.Stretch) ||
+                !p.Upper.IsValidRotation || !p.Lower.IsValidRotation || !p.Foot.IsValidRotation)
+                throw new InvalidOperationException($"Invalid or unsolved pose {i}.");
+        }
+    }
+
     public void FlipContact() => poses[0].Planted ^= 1;
 
     public double Planted()
