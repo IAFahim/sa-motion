@@ -49,6 +49,7 @@ namespace SA.Reactions.Samples.Tests
         Scene loadedScene;
         float previousCaptureDelta;
         bool hasCaptureDelta;
+        DemoTestHost host;
 
         [UnityTearDown]
         public IEnumerator TearDown()
@@ -66,6 +67,8 @@ namespace SA.Reactions.Samples.Tests
                         yield return null;
                 loadedScene = default;
             }
+            host?.Dispose();
+            host = null;
             for (var i = 0; i < 4; i++)
                 yield return null;
         }
@@ -83,13 +86,15 @@ namespace SA.Reactions.Samples.Tests
             Assert.IsNotEmpty(guid, "The PlayMode fixture did not create a demo folder.");
             var folder = AssetDatabase.GUIDToAssetPath(guid);
             Assert.IsTrue(AssetDatabase.IsValidFolder(folder), "The PlayMode fixture folder is missing.");
+            var world = World.DefaultGameObjectInjectionWorld;
+            Assert.IsNotNull(world);
+            host = new DemoTestHost(world);
             var scenePath = folder + SceneName;
             var load = EditorSceneManager.LoadSceneAsyncInPlayMode(scenePath, new LoadSceneParameters(LoadSceneMode.Additive));
             Assert.IsNotNull(load, "The generated demo scene could not be loaded.");
             while (!load.isDone)
                 yield return null;
             loadedScene = SceneManager.GetSceneByPath(scenePath);
-            var world = World.DefaultGameObjectInjectionWorld;
             var manager = world.EntityManager;
             using var query = manager.CreateEntityQuery(
                 ComponentType.ReadOnly<Ragdoll>(),

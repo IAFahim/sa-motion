@@ -8,9 +8,11 @@ using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
+using Unity.Scenes;
 using Unity.Transforms;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using BoxCollider = Unity.Physics.BoxCollider;
 using Collider = Unity.Physics.Collider;
 
@@ -41,8 +43,14 @@ public class ReactionsDemo : MonoBehaviour
     int previousFrameRate;
     int previousVSync;
     bool ownsScope;
+    bool ownsStandalonePhysics;
     bool ownsRagdollQuery;
     bool ownsInertialQuery;
+    bool ownsSceneQuery;
+    bool watchesScenes;
+    SubScene demoSubScene;
+    EntityQuery sceneReferences;
+    readonly HashSet<Entity> ownedSections = new HashSet<Entity>();
     static ReactionsDemo activeDemo;
     readonly List<(System.Type Type, SystemHandle Handle)> disabled = new List<(System.Type, SystemHandle)>();
     float3 groundPoint;
@@ -75,7 +83,6 @@ public class ReactionsDemo : MonoBehaviour
         ownsScope = true;
         try
         {
-            ConfigureScope();
             CreateDemoResources();
         }
         catch
@@ -118,20 +125,139 @@ public class ReactionsDemo : MonoBehaviour
 
     void CreateDemoResources()
     {
-        var visual = Floor != null ? Floor : GameObject.Find("Floor")?.transform;
-        var size = visual != null ? new float3(10f * math.abs(visual.lossyScale.x), 1f, 10f * math.abs(visual.lossyScale.z)) : new float3(60f, 1f, 60f);
+        var visual = FindLocalFloor();
         groundPoint = visual != null ? (float3)visual.position : float3.zero;
         groundUp = visual != null ? math.normalizesafe((float3)(visual.rotation * Vector3.up), new float3(0f, 1f, 0f)) : new float3(0f, 1f, 0f);
+        ragdolls = manager.CreateEntityQuery(ComponentType.ReadOnly<Ragdoll>(), ComponentType.ReadOnly<SceneTag>());
+        ownsRagdollQuery = true;
+        inertials = manager.CreateEntityQuery(ComponentType.ReadWrite<TransitionIntent>(), ComponentType.ReadOnly<Rig>(),
+            ComponentType.ReadOnly<SceneTag>(), ComponentType.Exclude<Ragdoll>());
+        ownsInertialQuery = true;
+        sceneReferences = manager.CreateEntityQuery(ComponentType.ReadOnly<SceneReference>());
+        ownsSceneQuery = true;
+        SceneManager.sceneLoaded += SceneChanged;
+        SceneManager.sceneUnloaded += SceneChanged;
+        watchesScenes = true;
+        FindDemoSubScene();
+        telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
+        if (!CanClaimStandalonePhysics())
+            return;
+        ownsStandalonePhysics = true;
+        ConfigureScope();
+        CreateStandingSurface(visual);
+    }
+
+    bool CanClaimStandalonePhysics()
+    {
+        if (demoSubScene == null || SceneManager.sceneCount != 1 || SceneManager.GetActiveScene() != gameObject.scene)
+            return false;
+        using var physics = manager.CreateEntityQuery(new EntityQueryDesc
+        {
+            Any = new[] { ComponentType.ReadOnly<PhysicsCollider>(), ComponentType.ReadOnly<PhysicsVelocity>() },
+        });
+        if (physics.IsEmptyIgnoreFilter)
+            return true;
+        if (!RefreshOwnedSections())
+            return false;
+        using var bodies = physics.ToEntityArray(Allocator.Temp);
+        foreach (var body in bodies)
+        {
+            if (!manager.HasComponent<RagdollOwner>(body))
+                return false;
+            var root = manager.GetComponentData<RagdollOwner>(body).Rig;
+            if (root == Entity.Null || !manager.Exists(root) || !manager.HasComponent<SceneTag>(root) || !OwnsRig(root))
+                return false;
+        }
+        return true;
+    }
+
+    void CreateStandingSurface(Transform visual)
+    {
+        var size = visual != null ? new float3(10f * math.abs(visual.lossyScale.x), 1f, 10f * math.abs(visual.lossyScale.z)) : new float3(60f, 1f, 60f);
         ground = BoxCollider.Create(new BoxGeometry { Center = new float3(0f, -0.5f, 0f), Orientation = quaternion.identity, Size = size, BevelRadius = 0f }, CollisionFilter.Default, new Unity.Physics.Material { Friction = 0.9f, Restitution = 0f, CollisionResponse = CollisionResponsePolicy.Collide });
         floorEntity = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsWorldIndex));
         manager.SetComponentData(floorEntity, LocalTransform.FromPositionRotation(groundPoint, visual != null ? (quaternion)visual.rotation : quaternion.identity));
         manager.SetComponentData(floorEntity, new PhysicsCollider { Value = ground });
-        ragdolls = manager.CreateEntityQuery(typeof(Ragdoll));
-        ownsRagdollQuery = true;
-        inertials = manager.CreateEntityQuery(ComponentType.ReadWrite<TransitionIntent>(), ComponentType.ReadOnly<Rig>(), ComponentType.Exclude<Ragdoll>());
-        ownsInertialQuery = true;
-        telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
     }
+
+    Transform FindLocalFloor()
+    {
+        var scene = gameObject.scene;
+        if (!scene.IsValid() || !scene.isLoaded)
+            return null;
+        if (Floor != null && Floor.gameObject.scene == scene)
+            return Floor;
+        foreach (var root in scene.GetRootGameObjects())
+            foreach (var candidate in root.GetComponentsInChildren<Transform>(true))
+                if (candidate.name == "Floor")
+                    return candidate;
+        return null;
+    }
+
+    void SceneChanged(Scene scene)
+    {
+        FindDemoSubScene();
+        if (ownsStandalonePhysics && (demoSubScene == null || SceneManager.sceneCount != 1 || SceneManager.GetActiveScene() != gameObject.scene))
+            ReleaseStandalonePhysics();
+    }
+
+    void SceneChanged(Scene scene, LoadSceneMode mode) => SceneChanged(scene);
+
+    void FindDemoSubScene()
+    {
+        demoSubScene = null;
+        ownedSections.Clear();
+        var owner = gameObject.scene;
+        if (!owner.IsValid() || !owner.isLoaded)
+            return;
+        SubScene found = null;
+        var subScenes = UnityEngine.Object.FindObjectsByType<SubScene>();
+        foreach (var sub in subScenes)
+        {
+            if (!sub.isActiveAndEnabled || !sub.AutoLoadScene || sub.gameObject.scene != owner)
+                continue;
+            if (found != null)
+                return;
+            found = sub;
+        }
+        if (found == null || found.SceneGUID.Equals(default(Unity.Entities.Hash128)))
+            return;
+        foreach (var sub in subScenes)
+            if (sub != found && sub.isActiveAndEnabled && sub.AutoLoadScene && sub.SceneGUID.Equals(found.SceneGUID))
+                return;
+        demoSubScene = found;
+    }
+
+    bool RefreshOwnedSections()
+    {
+        ownedSections.Clear();
+        if (!ownsScope || ownerWorld == null || !ownerWorld.IsCreated || demoSubScene == null
+            || !demoSubScene.isActiveAndEnabled || !demoSubScene.AutoLoadScene || demoSubScene.gameObject.scene != gameObject.scene)
+            return false;
+        var guid = demoSubScene.SceneGUID;
+        var scene = Entity.Null;
+        using var roots = sceneReferences.ToEntityArray(Allocator.Temp);
+        foreach (var root in roots)
+        {
+            if (!manager.GetComponentData<SceneReference>(root).SceneGUID.Equals(guid))
+                continue;
+            if (scene != Entity.Null)
+                return false;
+            scene = root;
+        }
+        if (scene == Entity.Null || !manager.HasBuffer<ResolvedSectionEntity>(scene))
+            return false;
+        var sections = manager.GetBuffer<ResolvedSectionEntity>(scene, true);
+        if (sections.Length == 0)
+            return false;
+        ownedSections.Add(scene);
+        foreach (var section in sections)
+            if (section.SectionEntity != Entity.Null && manager.Exists(section.SectionEntity))
+                ownedSections.Add(section.SectionEntity);
+        return true;
+    }
+
+    bool OwnsRig(Entity rig) => ownedSections.Contains(manager.GetSharedComponent<SceneTag>(rig).SceneEntity);
 
     static void StopPlaying()
     {
@@ -160,11 +286,11 @@ public class ReactionsDemo : MonoBehaviour
             }
     }
 
-    void ReleaseScope()
+    void ReleaseStandalonePhysics()
     {
-        if (!ownsScope)
+        if (!ownsStandalonePhysics)
             return;
-        ownsScope = false;
+        ownsStandalonePhysics = false;
         try
         {
             if (ownerWorld != null && ownerWorld.IsCreated)
@@ -177,10 +303,6 @@ public class ReactionsDemo : MonoBehaviour
                 foreach (var saved in disabled)
                     if (ownerWorld.Unmanaged.GetExistingUnmanagedSystem(saved.Type) == saved.Handle)
                         ownerWorld.Unmanaged.ResolveSystemStateRef(saved.Handle).Enabled = true;
-                if (ownsRagdollQuery)
-                    ragdolls.Dispose();
-                if (ownsInertialQuery)
-                    inertials.Dispose();
                 if (floorEntity != Entity.Null && manager.Exists(floorEntity))
                     manager.DestroyEntity(floorEntity);
                 if (ownedStep != Entity.Null && manager.Exists(ownedStep))
@@ -191,9 +313,37 @@ public class ReactionsDemo : MonoBehaviour
         {
             Application.targetFrameRate = previousFrameRate;
             QualitySettings.vSyncCount = previousVSync;
-            activeDemo = null;
             if (ground.IsCreated)
                 ground.Dispose();
+        }
+    }
+
+    void ReleaseScope()
+    {
+        if (!ownsScope)
+            return;
+        ownsScope = false;
+        if (watchesScenes)
+        {
+            SceneManager.sceneLoaded -= SceneChanged;
+            SceneManager.sceneUnloaded -= SceneChanged;
+        }
+        try
+        {
+            ReleaseStandalonePhysics();
+        }
+        finally
+        {
+            activeDemo = null;
+            if (ownerWorld != null && ownerWorld.IsCreated)
+            {
+                if (ownsRagdollQuery)
+                    ragdolls.Dispose();
+                if (ownsInertialQuery)
+                    inertials.Dispose();
+                if (ownsSceneQuery)
+                    sceneReferences.Dispose();
+            }
         }
     }
 
@@ -213,6 +363,8 @@ public class ReactionsDemo : MonoBehaviour
         if (StopAfterSeconds > 0f && clock >= StopAfterSeconds)
             StopPlaying();
         var cycle = clock % CycleSeconds;
+        if (!RefreshOwnedSections())
+            return;
         PlaceOnGround();
         DriveInertial(cycle);
         DriveRagdoll(cycle);
@@ -234,7 +386,7 @@ public class ReactionsDemo : MonoBehaviour
         using var rigs = query.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
-            if (!placed.Add(rig) || !manager.HasComponent<LocalTransform>(rig))
+            if (!OwnsRig(rig) || !placed.Add(rig) || !manager.HasComponent<LocalTransform>(rig))
                 continue;
             var transform = manager.GetComponentData<LocalTransform>(rig);
             transform.Position.y += GroundHeight(transform.Position.x, transform.Position.z);
@@ -250,6 +402,8 @@ public class ReactionsDemo : MonoBehaviour
         using var rigs = inertials.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            if (!OwnsRig(rig))
+                continue;
             var clips = manager.GetBuffer<ClipAsset>(rig, true);
             var masks = manager.GetBuffer<MaskAsset>(rig, true);
             var options = UseMasks ? PlayOptions.Default.WithMask(Names.Mask(masks, InPlaceMaskName)) : PlayOptions.Default;
@@ -266,6 +420,8 @@ public class ReactionsDemo : MonoBehaviour
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            if (!OwnsRig(rig))
+                continue;
             var clips = manager.GetBuffer<ClipAsset>(rig, true);
             var masks = manager.GetBuffer<MaskAsset>(rig, true);
             var states = manager.GetBuffer<ClipState>(rig);
@@ -316,9 +472,13 @@ public class ReactionsDemo : MonoBehaviour
 
     public void Hit(Role role, float3 direction, float impulse, string label)
     {
+        if (!RefreshOwnedSections())
+            return;
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            if (!OwnsRig(rig))
+                continue;
             var bodies = manager.GetBuffer<RagdollBody>(rig, true);
             if (bodies.Length <= (int)role)
                 continue;
@@ -337,6 +497,8 @@ public class ReactionsDemo : MonoBehaviour
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            if (!OwnsRig(rig))
+                continue;
             var bones = manager.GetBuffer<BoneEntity>(rig, true);
             var fresh = lastBones == null || lastBones.Length != bones.Length;
             if (fresh)
@@ -359,6 +521,8 @@ public class ReactionsDemo : MonoBehaviour
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            if (!OwnsRig(rig))
+                continue;
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
             var bodies = manager.GetBuffer<RagdollBody>(rig, true);
             if (ragdoll.Spawned != 1 || bodies.Length < Roles.Count)
