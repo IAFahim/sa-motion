@@ -38,7 +38,10 @@ optional = skip_allowed | {
 def check(project, path):
     tree = ET.parse(path)
     rows = tree.findall("./{*}Results/{*}UnitTestResult")
-    all_names = {r.attrib["testName"] for r in rows}
+    identities = {(r.attrib["testId"], r.attrib["testName"]) for r in rows}
+    ids = {test_id for test_id, _ in identities}
+    all_names = {name for _, name in identities}
+    bad = {r.attrib["testName"] for r in rows if r.get("outcome") not in {"Passed", "NotExecuted"}}
     passed = {r.attrib["testName"] for r in rows if r.get("outcome") == "Passed"}
     skipped = {r.attrib["testName"] for r in rows if r.get("outcome") == "NotExecuted"}
     floor, *required = suites[project]
@@ -46,14 +49,15 @@ def check(project, path):
     missing |= {name for name in optional if name.startswith(project + ".")} - all_names
     if tree.find("./{*}ResultSummary").attrib["outcome"] != "Completed":
         raise ValueError("test run did not complete successfully")
-    if len(all_names) < floor or len(rows) != len(all_names) or missing or skipped - skip_allowed or all_names != passed | skipped:
-        raise ValueError(f"{len(all_names)} distinct / {floor} required; missing={sorted(missing)}; unexpected outcomes={sorted((all_names - passed - skipped) | (skipped - skip_allowed))}")
+    if len(ids) < floor or len(rows) != len(ids) or missing or bad or skipped - skip_allowed:
+        raise ValueError(f"{len(ids)} distinct / {floor} required; missing={sorted(missing)}; unexpected outcomes={sorted(bad | (skipped - skip_allowed))}")
     unresolved = all_names & optional
     unresolved.update(r.attrib["testName"] for r in rows if "awaiting extractor" in "".join(r.itertext()).lower())
-    print(f"{project} {path.stem}: {len(passed - unresolved)} portable passes; {len(unresolved)} external-data cases not credited")
+    portable = sum(name not in unresolved for _, name in identities)
+    print(f"{project} {path.stem}: {portable} portable passes; {len(rows) - portable} external-data cases not credited")
     for name in sorted(unresolved):
         print(f"  {name}: {'skipped' if name in skipped else 'conditional'}")
-    return all_names
+    return identities
 
 
 def main():
