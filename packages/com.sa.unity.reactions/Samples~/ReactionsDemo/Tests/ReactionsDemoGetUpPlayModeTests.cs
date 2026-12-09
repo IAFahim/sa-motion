@@ -103,7 +103,7 @@ namespace SA.Reactions.Samples.Tests
             {
                 if (demo == null)
                 {
-                    demo = UnityEngine.Object.FindFirstObjectByType<ReactionsDemo>();
+                    demo = UnityEngine.Object.FindAnyObjectByType<ReactionsDemo>();
                     if (demo != null)
                     {
                         demo.Scripted = false;
