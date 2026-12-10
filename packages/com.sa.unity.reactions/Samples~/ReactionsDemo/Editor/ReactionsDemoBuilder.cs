@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using SA;
 using SA.Editor;
 using SA.Reactions;
@@ -9,8 +11,11 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
+[assembly: InternalsVisibleTo("ReactionsDemo.Tests.Editor")]
+
 public static class ReactionsDemoBuilder
 {
+    const string TemplateGuid = "75ea8378ff2941dbac488cb120f4314e";
     const string Directory = "Assets/ReactionsDemo/";
     const string Source = "Assets/SA Demo/Kyle SA Cpu.prefab";
     const string UpperBodyMask = "Assets/SA Demo/UpperBody.mask";
@@ -107,7 +112,7 @@ public static class ReactionsDemoBuilder
     {
         var subPath = directory + name + "Sub.unity";
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath) == null)
-            InOwnedScene(NewSceneSetup.EmptyScene, sub =>
+            InOwnedScene(directory, sub =>
             {
                 Place(ragdoll, sub, new Vector3(-1f, 0f, 0f));
                 Place(inertial, sub, new Vector3(1.4f, 0f, 0f));
@@ -123,19 +128,18 @@ public static class ReactionsDemoBuilder
                 throw new InvalidOperationException("Could not load the newly saved sample subscene.");
         }
         var path = directory + name + ".unity";
-        InOwnedScene(NewSceneSetup.DefaultGameObjects, main =>
+        InOwnedScene(directory, main =>
         {
-            foreach (var root in main.GetRootGameObjects())
-            {
-                if (root.TryGetComponent(out Light light) && light.type == LightType.Directional)
-                    root.transform.rotation = Quaternion.Euler(48f, 155f, 0f);
-                if (root.name == "Main Camera")
-                {
-                    root.transform.position = new Vector3(0.2f, 1.25f, 5.4f);
-                    root.transform.rotation = Quaternion.LookRotation(new Vector3(0.2f, 0.95f, 0f) - root.transform.position);
-                    root.GetComponent<Camera>().fieldOfView = 38f;
-                }
-            }
+            var camera = ObjectFactory.CreateGameObject(main, HideFlags.None, "Main Camera", typeof(Camera), typeof(AudioListener));
+            camera.tag = "MainCamera";
+            camera.transform.position = new Vector3(0.2f, 1.25f, 5.4f);
+            camera.transform.rotation = Quaternion.LookRotation(new Vector3(0.2f, 0.95f, 0f) - camera.transform.position);
+            camera.GetComponent<Camera>().fieldOfView = 38f;
+            var light = ObjectFactory.CreateGameObject(main, HideFlags.None, "Directional Light", typeof(Light)).GetComponent<Light>();
+            light.type = LightType.Directional;
+            light.shadows = LightShadows.Soft;
+            light.transform.rotation = Quaternion.Euler(48f, 155f, 0f);
+
             var floor = InScene(GameObject.CreatePrimitive(PrimitiveType.Plane), main);
             floor.name = "Floor";
             floor.transform.localScale = new Vector3(2f, 1f, 2f);
@@ -161,38 +165,60 @@ public static class ReactionsDemoBuilder
         return "built " + path;
     }
 
-    static T InOwnedScene<T>(NewSceneSetup setup, Func<Scene, T> build)
+    internal static void CopySceneTemplate(string path)
+    {
+        var template = AssetDatabase.GUIDToAssetPath(TemplateGuid);
+        if (string.IsNullOrEmpty(template) || !AssetDatabase.CopyAsset(template, path))
+            throw new InvalidOperationException("Could not copy the sample scene template to " + path + ".");
+    }
+
+    static T InOwnedScene<T>(string directory, Func<Scene, T> build)
     {
         var previous = SceneManager.GetActiveScene();
         if (!previous.IsValid() || !previous.isLoaded)
             throw new InvalidOperationException("An active Editor scene is required before creating sample scratch scenes.");
+        var selection = Selection.objects;
+        var path = AssetDatabase.GenerateUniqueAssetPath(directory + "ReactionsBuildScratch.unity");
+        CopySceneTemplate(path);
         var scratch = default(Scene);
         try
         {
-            scratch = EditorSceneManager.NewScene(setup, NewSceneMode.Additive);
-            if (!scratch.IsValid() || !scratch.isLoaded || !SceneManager.SetActiveScene(scratch))
-                throw new InvalidOperationException("Could not open an additive sample scratch scene.");
+            scratch = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            if (!scratch.IsValid() || !scratch.isLoaded || scratch.path != path || scratch.rootCount != 0 ||
+                !SceneManager.SetActiveScene(scratch))
+                throw new InvalidOperationException("Could not open an empty owned sample scratch scene at " + path + ".");
             return build(scratch);
         }
         finally
         {
             try
             {
-                if (previous.IsValid() && previous.isLoaded)
-                    SceneManager.SetActiveScene(previous);
+                try
+                {
+                    if (previous.IsValid() && previous.isLoaded && SceneManager.GetActiveScene() != previous)
+                        SceneManager.SetActiveScene(previous);
+                }
+                finally
+                {
+                    var owned = SceneManager.GetSceneByPath(path);
+                    if (owned.IsValid() && owned.isLoaded && !EditorSceneManager.CloseScene(owned, true))
+                        throw new InvalidOperationException("Could not close the sample scratch scene at " + path + ".");
+                    if (!AssetDatabase.DeleteAsset(path))
+                        throw new InvalidOperationException("Could not delete the sample scratch scene at " + path + ".");
+                }
             }
             finally
             {
-                if (scratch.IsValid() && scratch.isLoaded)
-                    EditorSceneManager.CloseScene(scratch, true);
+                if (!selection.SequenceEqual(Selection.objects))
+                    Selection.objects = selection;
             }
         }
     }
 
     static void SaveOwnedScene(Scene scene, string path)
     {
-        if (!EditorSceneManager.SaveScene(scene, path))
-            throw new InvalidOperationException("Could not save the sample scratch scene.");
+        if (!EditorSceneManager.SaveScene(scene, path, saveAsCopy: true))
+            throw new InvalidOperationException("Could not save the sample scratch scene to " + path + ".");
     }
 
     static GameObject InScene(GameObject root, Scene scene)
@@ -204,7 +230,7 @@ public static class ReactionsDemoBuilder
 
     static GameObject MakeUalPrefab(string directory, GameObject model, string name, bool ragdoll)
     {
-        return InOwnedScene(NewSceneSetup.EmptyScene, scene =>
+        return InOwnedScene(directory, scene =>
         {
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(model, scene);
             PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
@@ -282,7 +308,7 @@ public static class ReactionsDemoBuilder
 
     static GameObject MakePrefab(string directory, GameObject source, string name, AvatarMask upper, bool ragdoll)
     {
-        return InOwnedScene(NewSceneSetup.EmptyScene, scene =>
+        return InOwnedScene(directory, scene =>
         {
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(source, scene);
             PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);

@@ -34,6 +34,8 @@ namespace SA.Reactions.Samples.Tests
         Scene scene;
         Scene alienScene;
         bool ownsSettings;
+        bool ownerOnStack;
+        bool foreignOnStack;
         BlobAssetReference<Unity.Physics.Collider> hostCollider;
         int previousFrameRate;
         int previousVSync;
@@ -52,7 +54,9 @@ namespace SA.Reactions.Samples.Tests
             ownsSettings = true;
             owningWorld = new World("SA.Reactions.DemoScope.Owner");
             foreignWorld = new World("SA.Reactions.DemoScope.Foreign");
-            World.DefaultGameObjectInjectionWorld = owningWorld;
+            World.PushWorldStack(owningWorld);
+            ownerOnStack = true;
+            Assert.AreSame(owningWorld, World.DefaultGameObjectInjectionWorld);
             var manager = owningWorld.EntityManager;
             var original = PhysicsStep.Default;
             original.Gravity = new float3(0.13f, -6.25f, 0.27f);
@@ -119,7 +123,9 @@ namespace SA.Reactions.Samples.Tests
             Assert.AreEqual(hostTransform, manager.GetComponentData<LocalTransform>(foreignRig));
             Assert.IsTrue(manager.Exists(foreignBody));
 
-            World.DefaultGameObjectInjectionWorld = foreignWorld;
+            World.PushWorldStack(foreignWorld);
+            foreignOnStack = true;
+            Assert.AreSame(foreignWorld, World.DefaultGameObjectInjectionWorld);
             yield return SceneManager.UnloadSceneAsync(scene);
             Assert.IsFalse(scene.isLoaded);
             Assert.AreEqual(47, Application.targetFrameRate);
@@ -147,20 +153,36 @@ namespace SA.Reactions.Samples.Tests
         {
             if (!ownsSettings)
                 yield break;
-            if (scene.IsValid() && scene.isLoaded)
-                yield return SceneManager.UnloadSceneAsync(scene);
-            if (alienScene.IsValid() && alienScene.isLoaded)
-                yield return SceneManager.UnloadSceneAsync(alienScene);
-            World.DefaultGameObjectInjectionWorld = previousWorld;
-            if (owningWorld != null && owningWorld.IsCreated)
-                owningWorld.Dispose();
-            if (hostCollider.IsCreated)
-                hostCollider.Dispose();
-            if (foreignWorld != null && foreignWorld.IsCreated)
-                foreignWorld.Dispose();
-            Application.targetFrameRate = previousFrameRate;
-            QualitySettings.vSyncCount = previousVSync;
-            ownsSettings = false;
+            try
+            {
+                if (scene.IsValid() && scene.isLoaded)
+                    yield return SceneManager.UnloadSceneAsync(scene);
+                if (alienScene.IsValid() && alienScene.isLoaded)
+                    yield return SceneManager.UnloadSceneAsync(alienScene);
+            }
+            finally
+            {
+                if (foreignOnStack)
+                {
+                    World.PopWorldStack(foreignWorld);
+                    foreignOnStack = false;
+                }
+                if (ownerOnStack)
+                {
+                    World.PopWorldStack(owningWorld);
+                    ownerOnStack = false;
+                }
+                if (owningWorld != null && owningWorld.IsCreated)
+                    owningWorld.Dispose();
+                if (hostCollider.IsCreated)
+                    hostCollider.Dispose();
+                if (foreignWorld != null && foreignWorld.IsCreated)
+                    foreignWorld.Dispose();
+                Application.targetFrameRate = previousFrameRate;
+                QualitySettings.vSyncCount = previousVSync;
+                ownsSettings = false;
+                Assert.AreSame(previousWorld, World.DefaultGameObjectInjectionWorld);
+            }
         }
     }
 
@@ -448,6 +470,7 @@ namespace SA.Reactions.Samples.Tests
         int previousFrameRate;
         int previousVSync;
         bool captured;
+        bool worldOnStack;
 
         [UnityTest]
         public IEnumerator StandaloneAddsFloorThenYieldsToAdditiveHostChanges() => Exercise(StepCase.Borrowed);
@@ -484,7 +507,9 @@ namespace SA.Reactions.Samples.Tests
             previousVSync = QualitySettings.vSyncCount;
             captured = true;
             world = new World("SA.Reactions.DemoStandalone");
-            World.DefaultGameObjectInjectionWorld = world;
+            World.PushWorldStack(world);
+            worldOnStack = true;
+            Assert.AreSame(world, World.DefaultGameObjectInjectionWorld);
             world.GetOrCreateSystem<SceneSystem>();
             var group = world.GetOrCreateSystemManaged<FixedStepSimulationSystemGroup>();
             group.Timestep = 1f / 83f;
@@ -591,19 +616,30 @@ namespace SA.Reactions.Samples.Tests
         {
             if (!captured)
                 yield break;
-            if (holder != null)
+            try
             {
-                UnityEngine.Object.Destroy(holder);
-                yield return null;
+                if (holder != null)
+                {
+                    UnityEngine.Object.Destroy(holder);
+                    yield return null;
+                }
+                if (additive.IsValid() && additive.isLoaded)
+                    yield return SceneManager.UnloadSceneAsync(additive);
             }
-            if (additive.IsValid() && additive.isLoaded)
-                yield return SceneManager.UnloadSceneAsync(additive);
-            World.DefaultGameObjectInjectionWorld = previousWorld;
-            if (world != null && world.IsCreated)
-                world.Dispose();
-            Application.targetFrameRate = previousFrameRate;
-            QualitySettings.vSyncCount = previousVSync;
-            captured = false;
+            finally
+            {
+                if (worldOnStack)
+                {
+                    World.PopWorldStack(world);
+                    worldOnStack = false;
+                }
+                if (world != null && world.IsCreated)
+                    world.Dispose();
+                Application.targetFrameRate = previousFrameRate;
+                QualitySettings.vSyncCount = previousVSync;
+                captured = false;
+                Assert.AreSame(previousWorld, World.DefaultGameObjectInjectionWorld);
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using SA.Reactions;
 using UnityEditor;
@@ -134,8 +135,19 @@ namespace SA.Reactions.Samples.Tests.Editor
             if (AssetDatabase.LoadAssetAtPath<GameObject>("Packages/com.humanoid.clips/Models/UAL1_Standard.fbx") == null)
                 Assert.Ignore("Humanoid Clips package is not installed.");
             var original = SceneManager.GetActiveScene();
+            var originalSelection = Selection.objects;
             var saved = default(Scene);
-            var untitled = default(Scene);
+            var initial = OpenScenes();
+            var untitled = initial.FirstOrDefault(scene => scene.isLoaded && string.IsNullOrEmpty(scene.path));
+            var hadUntitled = untitled.IsValid();
+            var replaceBootstrap = hadUntitled && !untitled.isDirty && original == untitled &&
+                initial.Length == 1 && Application.isBatchMode &&
+                untitled.GetRootGameObjects().All(root => root.name == "Main Camera" && root.GetComponent<Camera>() != null ||
+                    root.name == "Directional Light" && root.GetComponent<Light>() != null);
+            if (hadUntitled && !replaceBootstrap && (!untitled.isDirty || untitled.rootCount == 0))
+                Assert.Ignore("Use an isolated batch Editor, or an already populated, dirty untitled scene.");
+            var ownsUntitled = !hadUntitled || replaceBootstrap;
+            var bootstrapSetup = replaceBootstrap && untitled.rootCount > 0 ? NewSceneSetup.DefaultGameObjects : NewSceneSetup.EmptyScene;
             var guid = ReactionsDemoUalTestSetup.CreateScratch();
             var folder = AssetDatabase.GUIDToAssetPath(guid);
             var key = ReactionsDemoUalTestSetup.ScratchKey;
@@ -144,63 +156,125 @@ namespace SA.Reactions.Samples.Tests.Editor
             var setupStarted = false;
             try
             {
-                saved = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-                Assert.IsTrue(SceneManager.SetActiveScene(saved));
-                var savedObject = new GameObject("Saved sentinel");
-                Assert.AreEqual(saved, savedObject.scene);
+                if (ownsUntitled)
+                {
+                    untitled = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, replaceBootstrap ? NewSceneMode.Single : NewSceneMode.Additive);
+                    var payload = ObjectFactory.CreateGameObject(untitled, HideFlags.None, "Untitled sentinel");
+                    payload.transform.position = new Vector3(3f, 4f, 5f);
+                    Assert.IsTrue(EditorSceneManager.MarkSceneDirty(untitled));
+                    Assert.IsTrue(untitled.isDirty);
+                }
+                Assert.IsTrue(untitled.IsValid() && untitled.isLoaded);
+                Assert.IsEmpty(untitled.path);
+                Assert.IsTrue(untitled.isDirty, "The untitled scene must be dirty before the builder runs.");
+                Assert.Greater(untitled.rootCount, 0, "The untitled scene must contain an object before the builder runs.");
+
                 var path = folder + "/SavedSentinel.unity";
-                Assert.IsTrue(EditorSceneManager.SaveScene(saved, path));
+                ReactionsDemoBuilder.CopySceneTemplate(path);
+                saved = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+                Assert.IsTrue(saved.IsValid() && saved.isLoaded);
+                var savedObject = ObjectFactory.CreateGameObject(saved, HideFlags.None, "Saved sentinel");
+                Assert.AreEqual(saved, savedObject.scene);
+                Assert.IsTrue(EditorSceneManager.SaveScene(saved));
                 var diskPath = Path.Combine(Path.GetDirectoryName(Application.dataPath), path);
                 var bytes = File.ReadAllBytes(diskPath);
                 var savedPosition = new Vector3(7f, 8f, 9f);
                 savedObject.transform.position = savedPosition;
                 Assert.IsTrue(EditorSceneManager.MarkSceneDirty(saved));
 
-                untitled = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
                 Assert.IsTrue(SceneManager.SetActiveScene(untitled));
-                var untitledObject = new GameObject("Untitled sentinel");
-                Assert.AreEqual(untitled, untitledObject.scene);
-                var unsavedPosition = new Vector3(3f, 4f, 5f);
-                untitledObject.transform.position = unsavedPosition;
-                Assert.IsTrue(EditorSceneManager.MarkSceneDirty(untitled));
+                var untitledRoots = untitled.GetRootGameObjects();
+                var originalPoses = untitledRoots.Select(root => (root.transform.position, root.transform.rotation, root.transform.localScale)).ToArray();
+                var selected = untitledRoots[0];
+                Selection.activeGameObject = selected;
                 var before = OpenScenes();
 
-                Assert.That(ReactionsDemoBuilder.BuildUal(folder + "/Direct/"), Does.StartWith("built "));
+                var direct = folder + "/Direct/";
+                Assert.That(ReactionsDemoBuilder.BuildUal(direct), Is.EqualTo("built " + direct + "ReactionsDemoUAL.unity"));
                 VerifyPreserved();
+                VerifyOutput(direct);
 
                 SessionState.EraseString(key);
                 setupStarted = true;
                 setup.Setup();
                 VerifyPreserved();
+                VerifyOutput(AssetDatabase.GUIDToAssetPath(SessionState.GetString(key, "")) + "/");
 
                 void VerifyPreserved()
                 {
                     CollectionAssert.AreEqual(before, OpenScenes());
                     Assert.AreEqual(untitled, SceneManager.GetActiveScene());
+                    Assert.AreEqual(selected, Selection.activeGameObject);
                     Assert.IsTrue(saved.isLoaded && saved.isDirty);
                     Assert.IsTrue(untitled.isLoaded && untitled.isDirty);
                     Assert.AreEqual(path, saved.path);
                     Assert.IsEmpty(untitled.path);
+                    CollectionAssert.AreEqual(untitledRoots, untitled.GetRootGameObjects());
+                    CollectionAssert.AreEqual(originalPoses, untitled.GetRootGameObjects().Select(root =>
+                        (root.transform.position, root.transform.rotation, root.transform.localScale)).ToArray());
                     Assert.AreEqual(savedPosition, savedObject.transform.position);
-                    Assert.AreEqual(unsavedPosition, untitledObject.transform.position);
                     CollectionAssert.AreEqual(bytes, File.ReadAllBytes(diskPath), "The open dirty saved scene was written.");
                 }
             }
             finally
             {
-                if (setupStarted)
+                try
                 {
-                    setup.Cleanup();
-                    SessionState.SetString(key, previousFixture);
+                    if (setupStarted)
+                    {
+                        try
+                        {
+                            setup.Cleanup();
+                        }
+                        finally
+                        {
+                            SessionState.SetString(key, previousFixture);
+                        }
+                    }
                 }
-                if (original.IsValid() && original.isLoaded)
-                    SceneManager.SetActiveScene(original);
-                if (untitled.IsValid() && untitled.isLoaded)
-                    EditorSceneManager.CloseScene(untitled, true);
-                if (saved.IsValid() && saved.isLoaded)
-                    EditorSceneManager.CloseScene(saved, true);
-                ReactionsDemoUalTestSetup.DeleteScratch(guid);
+                finally
+                {
+                    try
+                    {
+                        if (replaceBootstrap)
+                        {
+                            if (untitled.IsValid() && untitled.isLoaded && untitled != original)
+                                Assert.IsTrue(EditorSceneManager.SaveScene(untitled, folder + "/OwnedUntitledCleanup.unity"));
+                            if (saved.IsValid() && saved.isLoaded && saved.isDirty)
+                                Assert.IsTrue(EditorSceneManager.SaveScene(saved));
+                            if (!original.IsValid() || !original.isLoaded)
+                                EditorSceneManager.NewScene(bootstrapSetup, NewSceneMode.Single);
+                        }
+                        else
+                        {
+                            if (original.IsValid() && original.isLoaded && SceneManager.GetActiveScene() != original)
+                                SceneManager.SetActiveScene(original);
+                            if (ownsUntitled && untitled.IsValid() && untitled.isLoaded)
+                                Assert.IsTrue(EditorSceneManager.CloseScene(untitled, true));
+                            if (saved.IsValid() && saved.isLoaded)
+                                Assert.IsTrue(EditorSceneManager.CloseScene(saved, true));
+                        }
+                    }
+                    finally
+                    {
+                        Selection.objects = originalSelection.Where(obj => obj != null).ToArray();
+                        ReactionsDemoUalTestSetup.DeleteScratch(guid);
+                    }
+                }
             }
+        }
+
+        static void VerifyOutput(string dir)
+        {
+            var main = dir + "ReactionsDemoUAL.unity";
+            var sub = dir + "ReactionsDemoUALSub.unity";
+            Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<SceneAsset>(main));
+            Assert.IsNotNull(AssetDatabase.LoadAssetAtPath<SceneAsset>(sub));
+            CollectionAssert.Contains(AssetDatabase.GetDependencies(main, false), sub);
+            var dependencies = AssetDatabase.GetDependencies(sub, false);
+            CollectionAssert.Contains(dependencies, dir + "UAL Ragdoll.prefab");
+            CollectionAssert.Contains(dependencies, dir + "UAL Inertial.prefab");
+            Assert.IsEmpty(AssetDatabase.FindAssets("ReactionsBuildScratch t:Scene", new[] { dir.TrimEnd('/') }));
         }
 
         static Scene[] OpenScenes()
