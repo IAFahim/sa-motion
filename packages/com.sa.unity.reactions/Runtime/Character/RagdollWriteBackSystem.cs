@@ -17,17 +17,17 @@ namespace SA.Reactions
             using var rigs = new NativeList<Entity>(Allocator.Temp);
             foreach (var (ragdoll, entity) in SystemAPI.Query<RefRW<Ragdoll>>().WithEntityAccess())
             {
-                var active = ragdoll.ValueRO.Spawned == 1;
+                var active = ragdoll.ValueRO.Spawned == 1 && !RagdollControlSystem.GetUpScaleIsUnsupported(manager, entity);
                 var left = ragdoll.ValueRO.BlendLeft;
                 if (active && left > 0f)
                 {
                     left = RecoveryLeft(manager, entity, left);
                     ragdoll.ValueRW.BlendLeft = left;
                 }
-                var blending = left > 0f;
+                var physical = active && left <= 0f && ragdoll.ValueRO.Mode != RagdollMode.GetUp;
                 if (manager.HasComponent<ExternalPoseControl>(entity))
-                    manager.SetComponentEnabled<ExternalPoseControl>(entity, active && !blending);
-                if (active && !blending)
+                    manager.SetComponentEnabled<ExternalPoseControl>(entity, physical);
+                if (physical)
                     rigs.Add(entity);
             }
             foreach (var rig in rigs)

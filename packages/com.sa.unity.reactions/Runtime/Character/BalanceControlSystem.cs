@@ -65,6 +65,22 @@ namespace SA.Reactions
         {
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
             var bodies = manager.GetBuffer<RagdollBody>(rig).ToNativeArray(Allocator.Temp);
+            if (RagdollControlSystem.GetUpScaleIsUnsupported(manager, rig))
+            {
+                if (runners.TryGetValue(rig, out var suspended))
+                {
+                    suspended.Limp = true;
+                    suspended.Grounded = 0;
+                }
+                var suspendedControl = manager.GetComponentData<BalanceControl>(rig);
+                if (suspendedControl.Ready != 0)
+                {
+                    suspendedControl.Ready = 0;
+                    manager.SetComponentData(rig, suspendedControl);
+                }
+                Release(manager, bodies);
+                return;
+            }
             if (!runners.TryGetValue(rig, out var runner))
             {
                 runner = new Runner();
