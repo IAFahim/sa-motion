@@ -27,19 +27,20 @@ public static class ReactionsDemoBuilder
     static void OpenKyle() => OpenOrBuild("ReactionsDemo", Build);
 
     [MenuItem("Tools/SA/Build Reactions Demo (UAL)")]
-    static void OpenUal()
-    {
-        EnsureUalGetUp(Directory + "UAL Ragdoll.prefab");
-        OpenOrBuild("ReactionsDemoUAL", BuildUal);
-    }
+    static void OpenUal() =>
+        OpenOrBuild("ReactionsDemoUAL", BuildUal, () => EnsureUalGetUp(Directory + "UAL Ragdoll.prefab"));
 
-    static void OpenOrBuild(string name, Func<string> build)
+    static void OpenOrBuild(string name, Func<string> build, Action repair = null)
     {
         var path = Directory + name + ".unity";
-        if (EditorSceneManager.GetActiveScene().path == path || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+        var active = EditorSceneManager.GetActiveScene().path == path;
+        if (!active && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
             return;
-        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null)
+        if (active || AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null)
         {
+            repair?.Invoke();
+            if (active)
+                return;
             EditorSceneManager.OpenScene(path);
             Debug.Log($"SA: opened '{path}'.");
             return;
