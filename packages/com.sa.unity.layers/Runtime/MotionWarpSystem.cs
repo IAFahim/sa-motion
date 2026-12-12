@@ -1,6 +1,7 @@
 using SA.Animation;
 using SA.Motion.Numerics;
 using Unity.Burst;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
@@ -14,23 +15,45 @@ namespace SA.Layers
     [UpdateAfter(typeof(LayeredDirectorSystem))]
     public partial struct MotionWarpSystem : ISystem
     {
+        BufferLookup<ClipAsset> clipLookup;
+        ComponentLookup<TimeScale> scaleLookup;
+
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
+        {
+            clipLookup = state.GetBufferLookup<ClipAsset>(true);
+            scaleLookup = state.GetComponentLookup<TimeScale>(true);
+        }
+
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
-            state.Dependency = new MotionWarpJob().ScheduleParallel(state.Dependency);
+            clipLookup.Update(ref state);
+            scaleLookup.Update(ref state);
+            state.Dependency = new MotionWarpJob
+            {
+                ClipLookup = clipLookup,
+                ScaleLookup = scaleLookup,
+                DeltaTime = SystemAPI.Time.DeltaTime
+            }.ScheduleParallel(state.Dependency);
         }
 
         [BurstCompile]
         [WithNone(typeof(RigCulled))]
         partial struct MotionWarpJob : IJobEntity
         {
-            void Execute(ref LocalTransform transform, ref MotionWarpTarget warp, in DynamicBuffer<ClipState> states)
+            [ReadOnly] public BufferLookup<ClipAsset> ClipLookup;
+            [ReadOnly] public ComponentLookup<TimeScale> ScaleLookup;
+            public float DeltaTime;
+
+            void Execute(Entity entity, ref LocalTransform transform, ref MotionWarpTarget warp, in DynamicBuffer<ClipState> states)
             {
                 var idx = Playback.Find(states, warp.WatchLayer, warp.WatchClip);
                 if (idx < 0)
                     return;
 
-                var nextPhase = Sampling.Shape(states[idx].Phase, states[idx].Wrap);
+                var clipState = states[idx];
+                var nextPhase = Sampling.Shape(clipState.Phase, clipState.Wrap);
                 if (warp.Initialized == 0)
                 {
                     warp.PreviousPhase = nextPhase;
@@ -52,23 +75,49 @@ namespace SA.Layers
                     PreserveVerticalOffset = warp.PreserveVerticalOffset
                 };
 
-                if (states[idx].Wrap == global::SA.Wrap.Loop && nextPhase < prevPhase)
+                if (clipState.Wrap == global::SA.Wrap.Loop && nextPhase < prevPhase)
                 {
-                    var curTail = transform.Rotation.value;
-                    var tailStep = PortableMotionWarp.EvaluateStep(
-                        new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
-                        new PortableQuaternion(curTail.x, curTail.y, curTail.z, curTail.w),
-                        prevPhase,
-                        1f,
-                        window,
-                        Float3.Zero);
-                    if (tailStep.Active != 0)
+                    var forwardWrap = false;
+                    if (clipState.Speed > 0f)
                     {
-                        transform.Position += new float3(tailStep.DeltaPosition.X, tailStep.DeltaPosition.Y, tailStep.DeltaPosition.Z);
-                        if (warp.WarpRotation != 0)
-                            transform.Rotation = new quaternion(tailStep.NewRotation.X, tailStep.NewRotation.Y, tailStep.NewRotation.Z, tailStep.NewRotation.W);
+                        var backwardDelta = prevPhase - nextPhase;
+                        var wrapDelta = (1f - prevPhase) + nextPhase;
+                        if (wrapDelta < backwardDelta)
+                        {
+                            if (ClipLookup.TryGetBuffer(entity, out var clips) && DeltaTime > 0f)
+                            {
+                                var clipsSpan = clips.AsNativeArray().AsReadOnlySpan();
+                                var statesSpan = states.AsNativeArray().AsReadOnlySpan();
+                                var rate = clipState.Synced ? Playback.SyncedRate(clipsSpan, statesSpan, clipState.Layer) : Playback.Rate(clipsSpan, clipState);
+                                var scale = ScaleLookup.HasComponent(entity) ? math.abs(ScaleLookup[entity].Value) : 1f;
+                                var maxForward = math.min(0.5f, math.max(0f, rate * scale * DeltaTime) * 1.5f + 1e-3f);
+                                forwardWrap = rate > 0f && wrapDelta <= maxForward;
+                            }
+                            else
+                            {
+                                forwardWrap = wrapDelta < 0.25f;
+                            }
+                        }
                     }
-                    prevPhase = 0f;
+
+                    if (forwardWrap)
+                    {
+                        var curTail = transform.Rotation.value;
+                        var tailStep = PortableMotionWarp.EvaluateStep(
+                            new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
+                            new PortableQuaternion(curTail.x, curTail.y, curTail.z, curTail.w),
+                            prevPhase,
+                            1f,
+                            window,
+                            Float3.Zero);
+                        if (tailStep.Active != 0)
+                        {
+                            transform.Position += new float3(tailStep.DeltaPosition.X, tailStep.DeltaPosition.Y, tailStep.DeltaPosition.Z);
+                            if (warp.WarpRotation != 0)
+                                transform.Rotation = new quaternion(tailStep.NewRotation.X, tailStep.NewRotation.Y, tailStep.NewRotation.Z, tailStep.NewRotation.W);
+                        }
+                        prevPhase = 0f;
+                    }
                 }
 
                 if (nextPhase >= prevPhase)

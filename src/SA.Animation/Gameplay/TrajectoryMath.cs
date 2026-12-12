@@ -107,19 +107,19 @@ namespace SA.Animation
                 return;
             }
 
-            var damping = HalfLifeSpringConstant / halfLifeSeconds;
+            var damping = (double)HalfLifeSpringConstant / halfLifeSeconds;
             var u = damping * deltaSeconds;
-            if (u > 60f)
+            if (u > 60.0)
             {
                 value = target;
                 velocity = 0f;
                 return;
             }
-            var decay = (float)Math.Exp(-u);
-            var j0 = value - target;
+            var decay = Math.Exp(-u);
+            var j0 = (double)value - target;
             var j1 = velocity + j0 * damping;
-            value = decay * (j0 + j1 * deltaSeconds) + target;
-            velocity = decay * (velocity - j1 * deltaSeconds * damping);
+            value = (float)(decay * (j0 + j1 * deltaSeconds) + target);
+            velocity = (float)(decay * (velocity - j1 * deltaSeconds * damping));
         }
 
         public static void CriticallyDampedSpringAngle(ref float angleRadians, ref float angularVelocity, float targetRadians, float halfLifeSeconds, float deltaSeconds)
@@ -161,8 +161,7 @@ namespace SA.Animation
             var targetVel = desiredDir * desiredSpeed;
             var targetFacing = WrapAngle(input.DesiredFacingRadians);
             var halfLife = Scalar.IsFinite(input.HalfLifeSeconds) && input.HalfLifeSeconds > 1e-4f ? input.HalfLifeSeconds : 0.15f;
-            var damping = HalfLifeSpringConstant / halfLife;
-            var invDamping = 1f / damping;
+            var damping = (double)HalfLifeSpringConstant / halfLife;
             var startVel = input.CurrentVelocity.IsFinite ? input.CurrentVelocity : Float2.Zero;
             var j0Vel = startVel - targetVel;
 
@@ -172,22 +171,36 @@ namespace SA.Animation
                 var u = damping * targetTime;
                 Float2 simVel;
                 Float2 worldDelta;
-                if (u > 60f)
+                if (u > 60.0)
                 {
                     simVel = targetVel;
-                    var dx = targetVel.X * targetTime + j0Vel.X * (2f * invDamping);
-                    var dy = targetVel.Y * targetTime + j0Vel.Y * (2f * invDamping);
-                    worldDelta = new Float2(ClampFiniteDisplacement(dx, targetVel.X), ClampFiniteDisplacement(dy, targetVel.Y));
+                    var dx = (double)targetVel.X * targetTime + j0Vel.X * (2.0 / damping);
+                    var dy = (double)targetVel.Y * targetTime + j0Vel.Y * (2.0 / damping);
+                    worldDelta = new Float2(
+                        ClampFiniteDisplacement((float)dx, targetVel.X != 0f ? targetVel.X : startVel.X),
+                        ClampFiniteDisplacement((float)dy, targetVel.Y != 0f ? targetVel.Y : startVel.Y));
                 }
                 else
                 {
-                    var decay = (float)Math.Exp(-u);
-                    var velFactor = decay * (1f + u);
-                    simVel = new Float2(targetVel.X + j0Vel.X * velFactor, targetVel.Y + j0Vel.Y * velFactor);
-                    var dispFactor = 2f * invDamping - decay * (2f * invDamping + targetTime);
+                    var decay = Math.Exp(-u);
+                    var velFactor = decay * (1.0 + u);
+                    simVel = new Float2((float)(targetVel.X + j0Vel.X * velFactor), (float)(targetVel.Y + j0Vel.Y * velFactor));
+                    double dispScale;
+                    if (u < 1e-2)
+                    {
+                        var u2 = u * u;
+                        dispScale = 1.0 - u2 * (1.0 / 6.0) + (u2 * u) * (1.0 / 12.0) - (u2 * u2) * (1.0 / 40.0);
+                    }
+                    else
+                    {
+                        dispScale = (2.0 - decay * (2.0 + u)) / u;
+                    }
+                    var dispFactor = targetTime * dispScale;
+                    var dx = (double)targetVel.X * targetTime + j0Vel.X * dispFactor;
+                    var dy = (double)targetVel.Y * targetTime + j0Vel.Y * dispFactor;
                     worldDelta = new Float2(
-                        targetVel.X * targetTime + j0Vel.X * dispFactor,
-                        targetVel.Y * targetTime + j0Vel.Y * dispFactor);
+                        ClampFiniteDisplacement((float)dx, targetVel.X != 0f ? targetVel.X : startVel.X),
+                        ClampFiniteDisplacement((float)dy, targetVel.Y != 0f ? targetVel.Y : startVel.Y));
                 }
 
                 var simFacing = startFacing;

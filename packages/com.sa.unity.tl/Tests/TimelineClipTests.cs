@@ -645,5 +645,101 @@ namespace SA.Tl.Tests
             Assert.That(st.Speed, Is.EqualTo(1.5f).Within(1e-4f));
             Assert.That(st.Weight, Is.EqualTo(0.9f).Within(1e-4f));
         }
+
+        [Test]
+        public void SyncedUpperLayerClipSetToHoldClampsAtFinalPose()
+        {
+            var manager = world.EntityManager;
+            var rigId = new Hash128(77u, 88u, 99u, 111u);
+            BlobAssetReference<RigBlob> rig = default;
+            BlobAssetReference<Clip> holdClip = default;
+            BlobAssetReference<BoneMask> mask = default;
+            try
+            {
+                using (var rb = new BlobBuilder(Allocator.Temp))
+                {
+                    ref var r = ref rb.ConstructRoot<RigBlob>();
+                    r.Id = rigId;
+                    var bones = rb.Allocate(ref r.Bones, 1);
+                    bones[0] = new Bone { Parent = -1, NameHash = 1u, Rest = BonePose.Identity };
+                    rig = rb.CreateBlobAssetReference<RigBlob>(Allocator.Persistent);
+                }
+
+                using (var cb = new BlobBuilder(Allocator.Temp))
+                {
+                    ref var c = ref cb.ConstructRoot<Clip>();
+                    c.Id = new Hash128(12u, 34u, 56u, 78u);
+                    c.RigId = rigId;
+                    c.NameHash = 200u;
+                    c.Duration = 1f;
+                    c.FrameCount = 2;
+                    var samples = cb.Allocate(ref c.Samples, 2);
+                    samples[0] = new BonePose { Position = Unity.Mathematics.float3.zero, Rotation = Unity.Mathematics.quaternion.identity, Scale = new Unity.Mathematics.float3(1f) };
+                    samples[1] = new BonePose { Position = new Unity.Mathematics.float3(3f, 0f, 0f), Rotation = Unity.Mathematics.quaternion.identity, Scale = new Unity.Mathematics.float3(1f) };
+                    var refPoses = cb.Allocate(ref c.Reference, 1);
+                    refPoses[0] = BonePose.Identity;
+                    holdClip = cb.CreateBlobAssetReference<Clip>(Allocator.Persistent);
+                }
+
+                using (var mb = new BlobBuilder(Allocator.Temp))
+                {
+                    ref var m = ref mb.ConstructRoot<BoneMask>();
+                    m.Id = new Hash128(21u, 43u, 65u, 87u);
+                    m.RigId = rigId;
+                    m.NameHash = Names.Hash(new FixedString64Bytes("UpperBody"));
+                    var weights = mb.Allocate(ref m.Weights, 1);
+                    weights[0] = 1f;
+                    mask = mb.CreateBlobAssetReference<BoneMask>(Allocator.Persistent);
+                }
+
+                var entity = manager.CreateEntity();
+                var initialStates = manager.AddBuffer<ClipState>(entity);
+                initialStates.Add(new ClipState { Clip = default, Layer = 1, Wrap = SA.Wrap.Loop, Phase = 0.42f, Weight = 1f, Fade = 1f, Synced = true });
+                var clips = manager.AddBuffer<ClipAsset>(entity);
+                clips.Add(new ClipAsset { Value = holdClip });
+                var masks = manager.AddBuffer<MaskAsset>(entity);
+                masks.Add(new MaskAsset { Value = mask });
+                var sources = manager.AddBuffer<ClipSource>(entity);
+                sources.Add(Source(101));
+
+                var layered = new TimelineLayeredClip();
+                LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+                {
+                    Clip = Ref(101),
+                    Layer = 1,
+                    MaskMode = LayerMaskMode.UpperBody,
+                    Weight = 1f,
+                    BlendSeconds = 0.2f,
+                    End = ClipEnd.Hold,
+                    Synced = true
+                }, true), ref layered);
+                manager.AddComponentData(entity, layered);
+
+                Tick();
+
+                var states = manager.GetBuffer<ClipState>(entity);
+                var clipId = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 0);
+                var idx = Playback.Find(states, 1, clipId);
+                Assert.That(idx, Is.GreaterThanOrEqualTo(0));
+                Assert.That(states[idx].Synced, Is.True);
+                Assert.That(states[idx].Wrap, Is.EqualTo(SA.Wrap.Clamp));
+
+                var clipSpan = manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan();
+                var maskSpan = manager.GetBuffer<MaskAsset>(entity).AsNativeArray().AsReadOnlySpan();
+                Playback.Step(ref states, clipSpan, 2.5f);
+
+                idx = Playback.Find(states, 1, clipId);
+                Assert.That(idx, Is.GreaterThanOrEqualTo(0));
+                Assert.That(states[idx].Phase, Is.EqualTo(1f).Within(1e-4f));
+                var sampled = Evaluation.Bone(ref rig.Value, clipSpan, maskSpan, states.AsNativeArray().AsReadOnlySpan(), 0);
+                Assert.That(sampled.Position.x, Is.EqualTo(3f).Within(1e-4f));
+            }
+            finally
+            {
+                if (rig.IsCreated) rig.Dispose();
+                if (holdClip.IsCreated) holdClip.Dispose();
+                if (mask.IsCreated) mask.Dispose();
+            }
+        }
     }
 }

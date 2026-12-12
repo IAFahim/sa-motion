@@ -57,7 +57,24 @@ namespace SA.Layers
                 if (!rs.TryConsume())
                     continue;
                 if (!rs.Active)
+                {
+                    if (boardLookup.HasComponent(entity))
+                    {
+                        var b = boardLookup[entity];
+                        b.TimelineHitReactionWeight = 0f;
+                        boardLookup[entity] = b;
+                    }
+                    if (ragdollLookup.HasComponent(entity))
+                    {
+                        var r = ragdollLookup[entity];
+                        if (r.Mode == RagdollMode.Tracking && r.MaxStrength > 0f && r.Strength != r.MaxStrength)
+                        {
+                            r.Strength = r.MaxStrength;
+                            ragdollLookup[entity] = r;
+                        }
+                    }
                     continue;
+                }
 
                 if ((rs.TriggerRagdoll || rs.PhysicsWeight > 1e-4f) && ragdollLookup.HasComponent(entity))
                 {
@@ -75,33 +92,31 @@ namespace SA.Layers
                     ragdollLookup[entity] = r;
                 }
 
-                if (rs.HitImpulseWeight > 1e-4f)
+                if (boardLookup.HasComponent(entity))
+                {
+                    var b = boardLookup[entity];
+                    b.TimelineHitReactionWeight = rs.HitImpulseWeight > 1e-4f ? math.saturate(rs.HitImpulseWeight) : 0f;
+                    boardLookup[entity] = b;
+                }
+
+                if (rs.HitImpulseWeight > 1e-4f && hitLookup.HasBuffer(entity))
                 {
                     var impulseWeight = math.saturate(rs.HitImpulseWeight);
-                    if (boardLookup.HasComponent(entity))
+                    var point = float3.zero;
+                    var dir = new float3(0f, 0f, -1f);
+                    if (transformLookup.HasComponent(entity))
                     {
-                        var b = boardLookup[entity];
-                        b.HitReactionWeight = math.max(b.HitReactionWeight, impulseWeight);
-                        boardLookup[entity] = b;
+                        var xf = transformLookup[entity];
+                        point = xf.Position + math.up();
+                        dir = -xf.Forward();
                     }
-                    if (hitLookup.HasBuffer(entity))
+                    var hits = hitLookup[entity];
+                    hits.Add(new RagdollHit
                     {
-                        var point = float3.zero;
-                        var dir = new float3(0f, 0f, -1f);
-                        if (transformLookup.HasComponent(entity))
-                        {
-                            var xf = transformLookup[entity];
-                            point = xf.Position + math.up();
-                            dir = -xf.Forward();
-                        }
-                        var hits = hitLookup[entity];
-                        hits.Add(new RagdollHit
-                        {
-                            Role = 0,
-                            Impulse = dir * (impulseWeight * 10f),
-                            Point = point
-                        });
-                    }
+                        Role = 0,
+                        Impulse = dir * (impulseWeight * 10f),
+                        Point = point
+                    });
                 }
             }
 

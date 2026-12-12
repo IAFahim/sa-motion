@@ -121,6 +121,33 @@ namespace SA.Animation.Tests
                 Assert.Equal(4f, extremePoints[i].LocalVelocity.X, 3);
                 Assert.Equal(0f, extremePoints[i].LocalVelocity.Y, 3);
             }
+
+            var undampedInput = new TrajectoryInput
+            {
+                CurrentPosition = Float3.Zero,
+                CurrentVelocity = new Float2(0f, 1f),
+                DesiredInputDirection = new Float2(0f, 1f),
+                DesiredSpeed = 1f,
+                CurrentFacingRadians = 0f,
+                DesiredFacingRadians = 0f,
+                HalfLifeSeconds = float.MaxValue,
+                DeltaSeconds = 1f / 60f
+            };
+            Span<float> oneSecond = stackalloc float[] { 1f };
+            Span<TrajectoryPoint> undampedPoints = stackalloc TrajectoryPoint[1];
+            Assert.Equal(1, TrajectoryMath.PredictFuture(undampedInput, oneSecond, undampedPoints));
+            Assert.Equal(1f, undampedPoints[0].LocalPosition.Z, 4);
+            Assert.Equal(1f, undampedPoints[0].LocalVelocity.Y, 4);
+
+            undampedInput.DesiredSpeed = 0f;
+            undampedInput.CurrentVelocity = new Float2(1f, 0f);
+            undampedInput.DesiredInputDirection = Float2.Zero;
+            Assert.Equal(1, TrajectoryMath.PredictFuture(undampedInput, oneSecond, undampedPoints));
+            Assert.Equal(1f, undampedPoints[0].LocalPosition.X, 4);
+
+            undampedInput.HalfLifeSeconds = 1e20f;
+            Assert.Equal(1, TrajectoryMath.PredictFuture(undampedInput, oneSecond, undampedPoints));
+            Assert.Equal(1f, undampedPoints[0].LocalPosition.X, 4);
         }
 
         [Fact]

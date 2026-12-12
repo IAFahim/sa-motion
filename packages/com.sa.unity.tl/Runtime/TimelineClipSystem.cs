@@ -227,6 +227,8 @@ namespace SA.Tl
                 {
                     var st = playing[idx];
                     st.Weight = math.saturate(slot.Weight);
+                    if (!slot.Loop)
+                        st.Wrap = Wrap.Clamp;
                     playing[idx] = st;
                 }
             }

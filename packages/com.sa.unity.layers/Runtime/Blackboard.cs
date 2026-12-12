@@ -50,6 +50,7 @@ namespace SA.Layers
         public uint RequiredTags;
         public uint ForbiddenTags;
         public float HitReactionWeight;
+        public float TimelineHitReactionWeight;
         public float FullBodyActionWeight;
         public byte RagdollOverride;
 

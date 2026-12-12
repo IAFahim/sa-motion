@@ -134,7 +134,8 @@ namespace SA.Layers
                 };
             }
 
-            var resolved = LayerArbitration.ResolveWeights(requests, ragdollActive, board.HitReactionWeight, board.FullBodyActionWeight);
+            var hitWeight = math.max(board.HitReactionWeight, board.TimelineHitReactionWeight);
+            var resolved = LayerArbitration.ResolveWeights(requests, ragdollActive, hitWeight, board.FullBodyActionWeight);
 
             for (var i = 0; i < count; i++)
             {
