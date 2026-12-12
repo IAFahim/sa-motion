@@ -99,5 +99,8 @@ namespace SA.Tl
         public float SavedSpeed;
         public float SavedWeight;
         public bool HadPriorState;
+        public uint AppliedScrubs;
+        public byte AppliedScrubLayer;
+        public ushort AppliedScrubClipIndex;
     }
 }

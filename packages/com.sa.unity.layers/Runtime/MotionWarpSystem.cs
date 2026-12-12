@@ -17,7 +17,6 @@ namespace SA.Layers
     public partial struct MotionWarpSystem : ISystem
     {
         BufferLookup<ClipAsset> clipLookup;
-        BufferLookup<ClipSource> sourceLookup;
         ComponentLookup<TimeScale> scaleLookup;
         ComponentLookup<TimelineScrubState> scrubLookup;
         ComponentLookup<TimelineClip> timelineClipLookup;
@@ -27,7 +26,6 @@ namespace SA.Layers
         public void OnCreate(ref SystemState state)
         {
             clipLookup = state.GetBufferLookup<ClipAsset>(true);
-            sourceLookup = state.GetBufferLookup<ClipSource>(true);
             scaleLookup = state.GetComponentLookup<TimeScale>(true);
             scrubLookup = state.GetComponentLookup<TimelineScrubState>(true);
             timelineClipLookup = state.GetComponentLookup<TimelineClip>(true);
@@ -38,7 +36,6 @@ namespace SA.Layers
         public void OnUpdate(ref SystemState state)
         {
             clipLookup.Update(ref state);
-            sourceLookup.Update(ref state);
             scaleLookup.Update(ref state);
             scrubLookup.Update(ref state);
             timelineClipLookup.Update(ref state);
@@ -46,7 +43,6 @@ namespace SA.Layers
             state.Dependency = new MotionWarpJob
             {
                 ClipLookup = clipLookup,
-                SourceLookup = sourceLookup,
                 ScaleLookup = scaleLookup,
                 ScrubLookup = scrubLookup,
                 TimelineClipLookup = timelineClipLookup,
@@ -60,7 +56,6 @@ namespace SA.Layers
         partial struct MotionWarpJob : IJobEntity
         {
             [ReadOnly] public BufferLookup<ClipAsset> ClipLookup;
-            [ReadOnly] public BufferLookup<ClipSource> SourceLookup;
             [ReadOnly] public ComponentLookup<TimeScale> ScaleLookup;
             [ReadOnly] public ComponentLookup<TimelineScrubState> ScrubLookup;
             [ReadOnly] public ComponentLookup<TimelineClip> TimelineClipLookup;
@@ -91,49 +86,48 @@ namespace SA.Layers
                 }
 
                 var hasTlClip = TimelineClipLookup.HasComponent(entity);
-                var tlPlayed = hasTlClip ? TimelineClipLookup[entity].Played : 0u;
+                var tlState = hasTlClip ? TimelineClipLookup[entity] : default;
+                var tlRestarts = hasTlClip ? tlState.AppliedRestarts : 0u;
                 var hasLayered = TimelineLayeredLookup.HasComponent(entity) && warp.WatchLayer < LayerArbitration.LayerCount;
                 var layeredSlot = hasLayered ? TimelineLayeredLookup[entity].Get(warp.WatchLayer) : default;
-                var layeredPlayed = hasLayered ? layeredSlot.Played : 0u;
+                var layeredRestarts = hasLayered ? layeredSlot.AppliedRestarts : 0u;
                 var hasScrub = ScrubLookup.HasComponent(entity);
                 var scrubState = hasScrub ? ScrubLookup[entity] : default;
-                var scrubApplied = hasScrub && scrubState.ScrubbedLayer == warp.WatchLayer ? scrubState.AppliedVersion : 0u;
+                var scrubApplied = hasScrub ? scrubState.AppliedScrubs : 0u;
 
                 if (warp.Initialized == 0)
                 {
                     warp.PreviousPhase = nextPhase;
                     warp.PreviousStepAdvance = hasAdvance ? currentAdvance : 0f;
-                    warp.LastTimelineClipPlayed = tlPlayed;
-                    warp.LastLayeredSlotPlayed = layeredPlayed;
-                    warp.LastScrubAppliedVersion = scrubApplied;
+                    warp.LastTimelineClipRestart = tlRestarts;
+                    warp.LastLayeredSlotRestart = layeredRestarts;
+                    warp.LastScrubApplied = scrubApplied;
                     warp.Initialized = 1;
                     return;
                 }
 
-                var hasSources = SourceLookup.TryGetBuffer(entity, out var sources);
-                var timelineRestarted = false;
-                if (hasTlClip && warp.WatchLayer == 0 && tlPlayed != warp.LastTimelineClipPlayed)
-                {
-                    var tlClip = TimelineClipLookup[entity].Clip;
-                    timelineRestarted = !hasSources || !hasClips
-                        || TimelineClipSystem.Find(sources, clips, tlClip).Index == warp.WatchClip.Index;
-                }
-                if (!timelineRestarted && hasLayered && layeredPlayed != warp.LastLayeredSlotPlayed && !layeredSlot.StopRequested && !layeredSlot.Synced)
-                {
-                    timelineRestarted = !hasSources || !hasClips
-                        || TimelineClipSystem.Find(sources, clips, layeredSlot.Clip).Index == warp.WatchClip.Index;
-                }
+                var timelineRestarted =
+                    (hasTlClip && warp.WatchLayer == 0
+                        && tlRestarts != warp.LastTimelineClipRestart
+                        && tlState.AppliedClipIndex == warp.WatchClip.Index)
+                    || (hasLayered
+                        && layeredRestarts != warp.LastLayeredSlotRestart
+                        && layeredSlot.AppliedClipIndex == warp.WatchClip.Index);
                 var scrubDiscontinuity = hasScrub
-                    && ((scrubState.Scrubbing && scrubState.ScrubbedLayer == warp.WatchLayer)
-                        || (scrubState.ScrubbedLayer == warp.WatchLayer && scrubApplied != warp.LastScrubAppliedVersion));
+                    && ((scrubState.Scrubbing
+                            && scrubState.ScrubbedLayer == warp.WatchLayer
+                            && (scrubState.AppliedScrubs == 0u || scrubState.AppliedScrubClipIndex == warp.WatchClip.Index))
+                        || (scrubApplied != warp.LastScrubApplied
+                            && scrubState.AppliedScrubLayer == warp.WatchLayer
+                            && scrubState.AppliedScrubClipIndex == warp.WatchClip.Index));
 
                 if (timelineRestarted || scrubDiscontinuity)
                 {
                     warp.PreviousPhase = nextPhase;
                     warp.PreviousStepAdvance = scrubDiscontinuity ? 0f : (hasAdvance ? currentAdvance : 0f);
-                    warp.LastTimelineClipPlayed = tlPlayed;
-                    warp.LastLayeredSlotPlayed = layeredPlayed;
-                    warp.LastScrubAppliedVersion = scrubApplied;
+                    warp.LastTimelineClipRestart = tlRestarts;
+                    warp.LastLayeredSlotRestart = layeredRestarts;
+                    warp.LastScrubApplied = scrubApplied;
                     return;
                 }
 
@@ -195,9 +189,9 @@ namespace SA.Layers
 
                 warp.PreviousPhase = nextPhase;
                 warp.PreviousStepAdvance = hasAdvance ? currentAdvance : 0f;
-                warp.LastTimelineClipPlayed = tlPlayed;
-                warp.LastLayeredSlotPlayed = layeredPlayed;
-                warp.LastScrubAppliedVersion = scrubApplied;
+                warp.LastTimelineClipRestart = tlRestarts;
+                warp.LastLayeredSlotRestart = layeredRestarts;
+                warp.LastScrubApplied = scrubApplied;
             }
 
             static bool MatchesForwardWrap(float prevPhase, float nextPhase, float advance)

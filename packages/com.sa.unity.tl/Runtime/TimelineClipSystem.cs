@@ -1,5 +1,6 @@
 using System;
 using SA.Animation;
+using SA.Motion.Inertialization;
 using Tl;
 using Unity.Burst;
 using Unity.Collections;
@@ -31,7 +32,12 @@ namespace SA.Tl
                     continue;
                 var playing = states;
                 var pending = intents;
-                TransitionPlayback.Play(ref playing, ref pending, timeline.ValueRO.Requests, clip, timeline.ValueRO.BlendSeconds, OptionsOf(timeline.ValueRO));
+                var decision = TransitionPlayback.Play(ref playing, ref pending, timeline.ValueRO.Requests, clip, timeline.ValueRO.BlendSeconds, OptionsOf(timeline.ValueRO));
+                if (decision != RequestDecision.Misuse)
+                {
+                    timeline.ValueRW.AppliedClipIndex = clip.Index;
+                    timeline.ValueRW.AppliedRestarts++;
+                }
             }
             foreach (var (timeline, states, sources, clips) in SystemAPI.Query<RefRW<TimelineClip>, DynamicBuffer<ClipState>, DynamicBuffer<ClipSource>, DynamicBuffer<ClipAsset>>().WithNone<TransitionIntent>())
             {
@@ -39,6 +45,8 @@ namespace SA.Tl
                     continue;
                 var playing = states;
                 Playback.CrossFade(ref playing, clip, timeline.ValueRO.BlendSeconds, OptionsOf(timeline.ValueRO));
+                timeline.ValueRW.AppliedClipIndex = clip.Index;
+                timeline.ValueRW.AppliedRestarts++;
             }
 
             foreach (var (layered, states, intents, sources, clips, entity) in SystemAPI.Query<RefRW<TimelineLayeredClip>, DynamicBuffer<ClipState>, DynamicBuffer<TransitionIntent>, DynamicBuffer<ClipSource>, DynamicBuffer<ClipAsset>>().WithEntityAccess())
@@ -112,6 +120,9 @@ namespace SA.Tl
                         clipState.FadeRate = 0f;
                         clipState.Speed = s.Freeze ? 0f : (s.HadPriorState ? s.SavedSpeed : 1f);
                         playing[idx] = clipState;
+                        s.AppliedScrubLayer = s.Layer;
+                        s.AppliedScrubClipIndex = clip.Index;
+                        s.AppliedScrubs++;
                     }
                 }
                 else if (s.Scrubbing)
@@ -202,12 +213,22 @@ namespace SA.Tl
                     .WithMirror(slot.Mirror)
                     .WithRestart(!slot.Synced);
 
+                var applied = true;
+                var restarted = false;
                 if (inertialized && (byte)layer == 0)
                 {
                     if (slot.Synced)
-                        TransitionPlayback.PlaySynced(ref playing, ref pending, slot.Requests, clip, slot.BlendSeconds, options);
+                    {
+                        var decision = TransitionPlayback.PlaySynced(ref playing, ref pending, slot.Requests, clip, slot.BlendSeconds, options);
+                        applied = decision != RequestDecision.Misuse;
+                        restarted = decision == RequestDecision.Start && !slot.Loop;
+                    }
                     else
-                        TransitionPlayback.Play(ref playing, ref pending, slot.Requests, clip, slot.BlendSeconds, options);
+                    {
+                        var decision = TransitionPlayback.Play(ref playing, ref pending, slot.Requests, clip, slot.BlendSeconds, options);
+                        applied = decision != RequestDecision.Misuse;
+                        restarted = applied;
+                    }
                 }
                 else if (slot.Synced)
                 {
@@ -220,7 +241,11 @@ namespace SA.Tl
                 else
                 {
                     Playback.CrossFade(ref playing, clip, slot.BlendSeconds, options);
+                    restarted = true;
                 }
+
+                if (!applied)
+                    continue;
 
                 var idx = Playback.Find(playing, (byte)layer, clip);
                 if (idx >= 0)
@@ -230,6 +255,13 @@ namespace SA.Tl
                     if (!slot.Loop)
                         st.Wrap = Wrap.Clamp;
                     playing[idx] = st;
+                }
+
+                if (restarted)
+                {
+                    slot.AppliedClipIndex = clip.Index;
+                    slot.AppliedRestarts++;
+                    layered.Set(layer, slot);
                 }
             }
         }

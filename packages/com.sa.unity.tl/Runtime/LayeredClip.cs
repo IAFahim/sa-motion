@@ -105,6 +105,8 @@ namespace SA.Tl
         public bool Mirror;
         public uint Requests;
         public uint Played;
+        public uint AppliedRestarts;
+        public ushort AppliedClipIndex;
     }
 
     [TlKind(Accepts = KindEntries.Pulses, Mode = KindMode.Each)]

@@ -1410,6 +1410,178 @@ namespace SA.Layers.Tests
         }
 
         [Test]
+        public void RejectedTimelineRequestsPreserveMotionWarpWrap()
+        {
+            BuildSharedRigAndClips(4, 1, 2, out var skeleton, out var clips, out var masks, out var skin);
+            using var world = new World("SA.Layers.Tests.RejectedTimelineWarp");
+            try
+            {
+                var manager = world.EntityManager;
+                var tlClipSys = world.CreateSystem<TimelineClipSystem>();
+                var warpSys = world.CreateSystem<MotionWarpSystem>();
+                var watchClip = Names.ClipAt(clips, 0);
+                var clipRef = new AnimationClipRef { AssetX = 7, AssetY = 8, AssetZ = 9, AssetW = 10, LocalId = 101, Loops = true };
+                var missingRef = new AnimationClipRef { AssetX = 7, AssetY = 8, AssetZ = 9, AssetW = 10, LocalId = 999, Loops = true };
+                var clipSrc = new ClipSource { AssetX = 7, AssetY = 8, AssetZ = 9, AssetW = 10, LocalId = 101, Loop = true, HasLoopMetadata = true };
+
+                var layeredEntity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget), typeof(TimelineLayeredClip));
+                manager.SetComponentData(layeredEntity, LocalTransform.Identity);
+                manager.SetComponentData(layeredEntity, new TimelineLayeredClip());
+                var lClips = manager.AddBuffer<ClipAsset>(layeredEntity);
+                foreach (var c in clips) lClips.Add(c);
+                var lSrcs = manager.AddBuffer<ClipSource>(layeredEntity);
+                lSrcs.Add(clipSrc);
+                var lMasks = manager.AddBuffer<MaskAsset>(layeredEntity);
+                foreach (var m in masks) lMasks.Add(m);
+                manager.SetComponentData(layeredEntity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 0f),
+                    TargetRotation = quaternion.identity,
+                    WatchLayer = 1,
+                    WatchClip = watchClip,
+                    StartPhase = 0.8f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 0
+                });
+                var lStates = manager.AddBuffer<ClipState>(layeredEntity);
+                lStates.Add(new ClipState { Clip = watchClip, Layer = 1, Wrap = global::SA.Wrap.Loop, Phase = 0.99f, Weight = 1f, Fade = 1f, Speed = 1f });
+
+                world.SetTime(new TimeData(0.01f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var layered = manager.GetComponentData<TimelineLayeredClip>(layeredEntity);
+                LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+                {
+                    Clip = clipRef,
+                    Layer = 1,
+                    MaskMode = LayerMaskMode.ArmsOnly,
+                    Weight = 1f,
+                    BlendSeconds = 0f,
+                    Speed = 1f,
+                    End = ClipEnd.Loop,
+                    Synced = false
+                }, true), ref layered);
+                manager.SetComponentData(layeredEntity, layered);
+
+                lStates = manager.GetBuffer<ClipState>(layeredEntity);
+                var lClipSpan = manager.GetBuffer<ClipAsset>(layeredEntity).AsNativeArray().AsReadOnlySpan();
+                Playback.Step(ref lStates, lClipSpan, 0.01f);
+                Assert.That(lStates[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+
+                LogAssert.Expect(LogType.Warning, "SA: Requested LayerMaskMode mask was not found on this character rig.");
+                world.SetTime(new TimeData(0.02f, 0.01f));
+                tlClipSys.Update(world.Unmanaged);
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var slot1 = manager.GetComponentData<TimelineLayeredClip>(layeredEntity).Slot1;
+                Assert.That(slot1.Played, Is.EqualTo(1u));
+                Assert.That(slot1.AppliedRestarts, Is.EqualTo(0u));
+                Assert.That(manager.GetComponentData<LocalTransform>(layeredEntity).Position.x, Is.EqualTo(2f).Within(1e-3f));
+
+                manager.SetComponentEnabled<MotionWarpTarget>(layeredEntity, false);
+
+                var tlEntity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget), typeof(TimelineClip));
+                manager.SetComponentData(tlEntity, LocalTransform.Identity);
+                manager.SetComponentData(tlEntity, new TimelineClip());
+                var tClips = manager.AddBuffer<ClipAsset>(tlEntity);
+                foreach (var c in clips) tClips.Add(c);
+                var tSrcs = manager.AddBuffer<ClipSource>(tlEntity);
+                tSrcs.Add(clipSrc);
+                manager.SetComponentData(tlEntity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 0f),
+                    TargetRotation = quaternion.identity,
+                    WatchLayer = 0,
+                    WatchClip = watchClip,
+                    StartPhase = 0.8f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 0
+                });
+                var tStates = manager.AddBuffer<ClipState>(tlEntity);
+                tStates.Add(new ClipState { Clip = watchClip, Layer = 0, Wrap = global::SA.Wrap.Loop, Phase = 0.99f, Weight = 1f, Fade = 1f, Speed = 1f });
+
+                world.SetTime(new TimeData(0.03f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var tl = manager.GetComponentData<TimelineClip>(tlEntity);
+                PlayClipKind.Apply(PlayClipTrack.RequestOf(new PlayClip { Clip = missingRef, End = ClipEnd.Loop }, true), ref tl);
+                manager.SetComponentData(tlEntity, tl);
+
+                tStates = manager.GetBuffer<ClipState>(tlEntity);
+                var tClipSpan = manager.GetBuffer<ClipAsset>(tlEntity).AsNativeArray().AsReadOnlySpan();
+                Playback.Step(ref tStates, tClipSpan, 0.01f);
+                Assert.That(tStates[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+
+                LogAssert.Expect(LogType.Warning, "This character cannot play this clip yet. Add it to Rig Authoring > Animation packs.");
+                world.SetTime(new TimeData(0.04f, 0.01f));
+                tlClipSys.Update(world.Unmanaged);
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var tlAfter = manager.GetComponentData<TimelineClip>(tlEntity);
+                Assert.That(tlAfter.Played, Is.EqualTo(1u));
+                Assert.That(tlAfter.AppliedRestarts, Is.EqualTo(0u));
+                Assert.That(manager.GetComponentData<LocalTransform>(tlEntity).Position.x, Is.EqualTo(2f).Within(1e-3f));
+
+                manager.SetComponentEnabled<MotionWarpTarget>(tlEntity, false);
+
+                var scrubEntity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget), typeof(TimelineScrubState));
+                manager.SetComponentData(scrubEntity, LocalTransform.Identity);
+                manager.SetComponentData(scrubEntity, new TimelineScrubState());
+                var sClips = manager.AddBuffer<ClipAsset>(scrubEntity);
+                foreach (var c in clips) sClips.Add(c);
+                var sSrcs = manager.AddBuffer<ClipSource>(scrubEntity);
+                sSrcs.Add(clipSrc);
+                manager.SetComponentData(scrubEntity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 0f),
+                    TargetRotation = quaternion.identity,
+                    WatchLayer = 0,
+                    WatchClip = watchClip,
+                    StartPhase = 0.8f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 0
+                });
+                var sStates = manager.AddBuffer<ClipState>(scrubEntity);
+                sStates.Add(new ClipState { Clip = watchClip, Layer = 0, Wrap = global::SA.Wrap.Loop, Phase = 0.99f, Weight = 1f, Fade = 1f, Speed = 1f });
+
+                world.SetTime(new TimeData(0.05f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var scrub = manager.GetComponentData<TimelineScrubState>(scrubEntity);
+                ScrubClipKind.Apply(ScrubClipTrack.SampleOf(new ScrubClip { Clip = missingRef, Layer = 0, Weight = 1f, StartPhase = 0f, EndPhase = 1f }, 0.25f), ref scrub);
+                manager.SetComponentData(scrubEntity, scrub);
+
+                sStates = manager.GetBuffer<ClipState>(scrubEntity);
+                var sClipSpan = manager.GetBuffer<ClipAsset>(scrubEntity).AsNativeArray().AsReadOnlySpan();
+                Playback.Step(ref sStates, sClipSpan, 0.01f);
+                Assert.That(sStates[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+
+                world.SetTime(new TimeData(0.06f, 0.01f));
+                tlClipSys.Update(world.Unmanaged);
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var scrubAfter = manager.GetComponentData<TimelineScrubState>(scrubEntity);
+                Assert.That(scrubAfter.AppliedVersion, Is.EqualTo(1u));
+                Assert.That(scrubAfter.AppliedScrubs, Is.EqualTo(0u));
+                Assert.That(scrubAfter.Scrubbing, Is.False);
+                Assert.That(manager.GetComponentData<LocalTransform>(scrubEntity).Position.x, Is.EqualTo(2f).Within(1e-3f));
+            }
+            finally
+            {
+                DisposeAssets(skeleton, clips, masks, skin);
+            }
+        }
+
+        [Test]
         public void PhysicsWeightClipReconcilesInterveningGameplayStrengthLossAndRespectsZeroStrength()
         {
             using var world = new World("SA.Layers.Tests.PhysicsStrengthReconcile");
