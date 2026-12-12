@@ -34,6 +34,7 @@ namespace SA.Tl
         public bool StopRequested;
         public bool Synced;
         public bool Mirror;
+        public ushort TrackIndex;
         public bool Valid;
     }
 
@@ -41,13 +42,13 @@ namespace SA.Tl
     {
         [Pulse(typeof(LayeredPlayKind), On = ClipEvent.Start)]
         public static LayeredPlayRequest PlayAtStart(in TlFrame<LayeredClip> frame) =>
-            PlayRequestOf(frame.Clip, frame.Direction > 0);
+            PlayRequestOf(frame.Clip, frame.Direction > 0, frame.TrackIndex);
 
         [Pulse(typeof(LayeredPlayKind), On = ClipEvent.End)]
         public static LayeredPlayRequest StopAtEnd(in TlFrame<LayeredClip> frame) =>
-            StopRequestOf(frame.Clip, frame.Direction > 0);
+            StopRequestOf(frame.Clip, frame.Direction > 0, frame.TrackIndex);
 
-        public static LayeredPlayRequest PlayRequestOf(in LayeredClip clip, bool forward)
+        public static LayeredPlayRequest PlayRequestOf(in LayeredClip clip, bool forward, ushort trackIndex = 0)
         {
             if (!forward || !clip.Clip.IsSet)
                 return default;
@@ -57,7 +58,7 @@ namespace SA.Tl
                 Layer = clip.Layer,
                 BlendMode = clip.BlendMode,
                 MaskMode = clip.MaskMode,
-                Weight = clip.Weight > 0f ? clip.Weight : 1f,
+                Weight = clip.Weight <= 0f ? 0f : (clip.Weight >= 1f ? 1f : clip.Weight),
                 BlendSeconds = clip.BlendSeconds,
                 Speed = clip.Speed != 0f ? clip.Speed : 1f,
                 Loop = clip.End == ClipEnd.Loop || (clip.End == ClipEnd.AsClip && clip.Clip.Loops),
@@ -65,19 +66,22 @@ namespace SA.Tl
                 StopRequested = false,
                 Synced = clip.Synced,
                 Mirror = clip.Mirror,
+                TrackIndex = trackIndex,
                 Valid = true
             };
         }
 
-        public static LayeredPlayRequest StopRequestOf(in LayeredClip clip, bool forward)
+        public static LayeredPlayRequest StopRequestOf(in LayeredClip clip, bool forward, ushort trackIndex = 0)
         {
             if (!forward || !clip.StopOnExit)
                 return default;
             return new LayeredPlayRequest
             {
+                Clip = clip.Clip,
                 Layer = clip.Layer,
                 BlendSeconds = clip.BlendSeconds,
                 StopRequested = true,
+                TrackIndex = trackIndex,
                 Valid = true
             };
         }
@@ -87,6 +91,8 @@ namespace SA.Tl
     public struct LayerSlotRequest
     {
         public AnimationClipRef Clip;
+        public AnimationClipRef ActiveClip;
+        public ushort ActiveTrackIndex;
         public global::SA.ClipMode BlendMode;
         public LayerMaskMode MaskMode;
         public float Weight;
@@ -109,7 +115,23 @@ namespace SA.Tl
             if (!request.Valid || request.Layer >= LayerArbitration.LayerCount)
                 return;
             var current = state.Get(request.Layer);
+            if (request.StopRequested)
+            {
+                if (current.ActiveTrackIndex != request.TrackIndex)
+                    return;
+                if (request.Clip.IsSet && !current.ActiveClip.Is(request.Clip))
+                    return;
+                current.Clip = default;
+                current.ActiveClip = default;
+                current.BlendSeconds = request.BlendSeconds;
+                current.StopRequested = true;
+                current.Requests++;
+                state.Set(request.Layer, current);
+                return;
+            }
             current.Clip = request.Clip;
+            current.ActiveClip = request.Clip;
+            current.ActiveTrackIndex = request.TrackIndex;
             current.BlendMode = request.BlendMode;
             current.MaskMode = request.MaskMode;
             current.Weight = request.Weight;
@@ -117,7 +139,7 @@ namespace SA.Tl
             current.Speed = request.Speed != 0f ? request.Speed : 1f;
             current.Loop = request.Loop;
             current.UseSourceLoop = request.UseSourceLoop;
-            current.StopRequested = request.StopRequested;
+            current.StopRequested = false;
             current.Synced = request.Synced;
             current.Mirror = request.Mirror;
             current.Requests++;

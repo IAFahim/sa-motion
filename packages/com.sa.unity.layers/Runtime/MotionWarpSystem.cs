@@ -39,11 +39,7 @@ namespace SA.Layers
                 }
 
                 var prevPhase = warp.PreviousPhase;
-                if (nextPhase < prevPhase)
-                    prevPhase = 0f;
-
                 var q = warp.TargetRotation.value;
-                var cur = transform.Rotation.value;
                 var window = new MotionWarpWindow
                 {
                     TargetPosition = new Float3(warp.TargetPosition.x, warp.TargetPosition.y, warp.TargetPosition.z),
@@ -56,19 +52,42 @@ namespace SA.Layers
                     PreserveVerticalOffset = warp.PreserveVerticalOffset
                 };
 
-                var step = PortableMotionWarp.EvaluateStep(
-                    new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
-                    new PortableQuaternion(cur.x, cur.y, cur.z, cur.w),
-                    prevPhase,
-                    nextPhase,
-                    window,
-                    Float3.Zero);
-
-                if (step.Active != 0)
+                if (states[idx].Wrap == global::SA.Wrap.Loop && nextPhase < prevPhase)
                 {
-                    transform.Position += new float3(step.DeltaPosition.X, step.DeltaPosition.Y, step.DeltaPosition.Z);
-                    if (warp.WarpRotation != 0)
-                        transform.Rotation = new quaternion(step.NewRotation.X, step.NewRotation.Y, step.NewRotation.Z, step.NewRotation.W);
+                    var curTail = transform.Rotation.value;
+                    var tailStep = PortableMotionWarp.EvaluateStep(
+                        new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
+                        new PortableQuaternion(curTail.x, curTail.y, curTail.z, curTail.w),
+                        prevPhase,
+                        1f,
+                        window,
+                        Float3.Zero);
+                    if (tailStep.Active != 0)
+                    {
+                        transform.Position += new float3(tailStep.DeltaPosition.X, tailStep.DeltaPosition.Y, tailStep.DeltaPosition.Z);
+                        if (warp.WarpRotation != 0)
+                            transform.Rotation = new quaternion(tailStep.NewRotation.X, tailStep.NewRotation.Y, tailStep.NewRotation.Z, tailStep.NewRotation.W);
+                    }
+                    prevPhase = 0f;
+                }
+
+                if (nextPhase >= prevPhase)
+                {
+                    var cur = transform.Rotation.value;
+                    var step = PortableMotionWarp.EvaluateStep(
+                        new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
+                        new PortableQuaternion(cur.x, cur.y, cur.z, cur.w),
+                        prevPhase,
+                        nextPhase,
+                        window,
+                        Float3.Zero);
+
+                    if (step.Active != 0)
+                    {
+                        transform.Position += new float3(step.DeltaPosition.X, step.DeltaPosition.Y, step.DeltaPosition.Z);
+                        if (warp.WarpRotation != 0)
+                            transform.Rotation = new quaternion(step.NewRotation.X, step.NewRotation.Y, step.NewRotation.Z, step.NewRotation.W);
+                    }
                 }
 
                 warp.PreviousPhase = nextPhase;

@@ -1,9 +1,20 @@
+using System;
+using System.Collections.Generic;
 using NUnit.Framework;
+using SA.Animation;
 using SA.Tl.Editor;
+using Tl;
+using Tl.Gen.Tlb;
+using Tl.Generated;
+using Tl.Unity;
+using TlUnityGenerated;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Entities;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.TestTools;
+using Hash128 = Unity.Entities.Hash128;
 
 namespace SA.Tl.Tests
 {
@@ -269,6 +280,370 @@ namespace SA.Tl.Tests
             TimelineActionMarkerKind.Apply(new TimelineActionEvent { EventId = 42u, TagMask = 7u, ScalarValue = 1.25f, Valid = true }, ref markerState);
             Assert.That(markerState.LastEventId, Is.EqualTo(42u));
             Assert.That(markerState.FiredCount, Is.EqualTo(1u));
+
+            var equal0 = TimelineLookAtTrack.SampleOf(new TimelineLookAtClip { TargetLocalOffset = new Unity.Mathematics.float3(0f, 1.5f, 3f), Weight = 0.5f, MaxRadians = 1f }, 0.5f);
+            var equal1 = TimelineLookAtTrack.SampleOf(new TimelineLookAtClip { TargetLocalOffset = new Unity.Mathematics.float3(0f, 1.5f, 3f), Weight = 0.5f, MaxRadians = 1f }, 0.5f);
+            TimelineLookAtKind.Combine(ref equal0, equal1);
+            var avgState = new TimelineLookAtState();
+            TimelineLookAtKind.Apply(equal0, ref avgState);
+            Assert.That(avgState.TargetOffset.x, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(avgState.TargetOffset.y, Is.EqualTo(1.5f).Within(1e-4f));
+            Assert.That(avgState.TargetOffset.z, Is.EqualTo(3f).Within(1e-4f));
+            Assert.That(avgState.Weight, Is.EqualTo(0.5f).Within(1e-4f));
+        }
+
+        static BlobAssetReference<BoneMask> MakeNamedMask(string maskName)
+        {
+            using var builder = new BlobBuilder(Allocator.Temp);
+            ref var mask = ref builder.ConstructRoot<BoneMask>();
+            mask.NameHash = Names.Hash(new FixedString64Bytes(maskName));
+            var weights = builder.Allocate(ref mask.Weights, 2);
+            weights[0] = 1f;
+            weights[1] = 1f;
+            return builder.CreateBlobAssetReference<BoneMask>(Allocator.Persistent);
+        }
+
+        static unsafe byte[] SerializeClip(LayeredClip clip)
+        {
+            var bytes = new byte[UnsafeUtility.SizeOf<LayeredClip>()];
+            fixed (byte* ptr = bytes)
+                UnsafeUtility.CopyStructureToPtr(ref clip, ptr);
+            return bytes;
+        }
+
+        [Test]
+        public void LayeredMaskResolvesByNameAndWarnsWhenMissing()
+        {
+            var otherMask = MakeNamedMask("CustomOther");
+            var upperMask = MakeNamedMask("UpperBody");
+            var headMask = MakeNamedMask("HeadFace");
+            try
+            {
+                var manager = world.EntityManager;
+                var entity = manager.CreateEntity();
+                var layered = new TimelineLayeredClip();
+                LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+                {
+                    Clip = Ref(102),
+                    Layer = 2,
+                    MaskMode = LayerMaskMode.UpperBody,
+                    Weight = 1f,
+                    End = ClipEnd.Loop
+                }, true), ref layered);
+                manager.AddComponentData(entity, layered);
+                manager.AddBuffer<ClipState>(entity);
+                var clips = manager.AddBuffer<ClipAsset>(entity);
+                clips.Add(new ClipAsset { Value = idle });
+                clips.Add(new ClipAsset { Value = walk });
+                var sources = manager.AddBuffer<ClipSource>(entity);
+                sources.Add(Source(101));
+                sources.Add(Source(102));
+                var masks = manager.AddBuffer<MaskAsset>(entity);
+                masks.Add(new MaskAsset { Value = otherMask });
+                masks.Add(new MaskAsset { Value = headMask });
+                masks.Add(new MaskAsset { Value = upperMask });
+
+                Tick();
+
+                var states = manager.GetBuffer<ClipState>(entity);
+                Assert.That(states.Length, Is.EqualTo(1));
+                Assert.That(states[0].Mask.Index, Is.EqualTo(2));
+
+                var nextReq = manager.GetComponentData<TimelineLayeredClip>(entity);
+                LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+                {
+                    Clip = Ref(101),
+                    Layer = 3,
+                    MaskMode = LayerMaskMode.ArmsOnly,
+                    Weight = 1f,
+                    End = ClipEnd.Loop
+                }, true), ref nextReq);
+                manager.SetComponentData(entity, nextReq);
+
+                LogAssert.Expect(LogType.Warning, "SA: Requested LayerMaskMode mask was not found on this character rig.");
+                Tick();
+
+                states = manager.GetBuffer<ClipState>(entity);
+                Assert.That(states.Length, Is.EqualTo(1));
+            }
+            finally
+            {
+                if (otherMask.IsCreated) otherMask.Dispose();
+                if (upperMask.IsCreated) upperMask.Dispose();
+                if (headMask.IsCreated) headMask.Dispose();
+            }
+        }
+
+        [Test]
+        public void LayeredClipPreservesExplicitZeroWeightAndSyncedFlag()
+        {
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity();
+            var layered = new TimelineLayeredClip();
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+            {
+                Clip = Ref(101),
+                Layer = 2,
+                Weight = 0f,
+                End = ClipEnd.Loop,
+                Synced = false
+            }, true), ref layered);
+            manager.AddComponentData(entity, layered);
+            var initialStates = manager.AddBuffer<ClipState>(entity);
+            initialStates.Add(new ClipState { Clip = default, Layer = 0, Wrap = SA.Wrap.Loop, Phase = 0.42f, Weight = 1f, Fade = 1f });
+            initialStates.Add(new ClipState { Clip = default, Layer = 1, Wrap = SA.Wrap.Loop, Phase = 0.42f, Weight = 1f, Fade = 1f, Synced = true });
+            manager.AddBuffer<TransitionIntent>(entity);
+            var clips = manager.AddBuffer<ClipAsset>(entity);
+            clips.Add(new ClipAsset { Value = idle });
+            clips.Add(new ClipAsset { Value = walk });
+            var sources = manager.AddBuffer<ClipSource>(entity);
+            sources.Add(Source(101));
+            sources.Add(Source(102));
+
+            Tick();
+
+            var clip0 = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 0);
+            var clip1 = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 1);
+            var states = manager.GetBuffer<ClipState>(entity);
+            var idxZero = Playback.Find(states, 2, clip0);
+            Assert.That(idxZero, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idxZero].Weight, Is.EqualTo(0f));
+
+            var switchSynced = manager.GetComponentData<TimelineLayeredClip>(entity);
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+            {
+                Clip = Ref(102),
+                Layer = 0,
+                Weight = 1f,
+                BlendSeconds = 0.2f,
+                End = ClipEnd.Loop,
+                Synced = true
+            }, true), ref switchSynced);
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+            {
+                Clip = Ref(102),
+                Layer = 1,
+                MaskMode = LayerMaskMode.FullBody,
+                Weight = 1f,
+                BlendSeconds = 0.2f,
+                End = ClipEnd.Loop,
+                Synced = true
+            }, true), ref switchSynced);
+            manager.SetComponentData(entity, switchSynced);
+
+            Tick();
+
+            states = manager.GetBuffer<ClipState>(entity);
+            var idxSyncedL0 = Playback.Find(states, 0, clip1);
+            Assert.That(idxSyncedL0, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idxSyncedL0].Phase, Is.EqualTo(0.42f).Within(1e-4f));
+            var idxSyncedL1 = Playback.Find(states, 1, clip1);
+            Assert.That(idxSyncedL1, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idxSyncedL1].Synced, Is.True);
+            Assert.That(states[idxSyncedL1].Phase, Is.EqualTo(0.42f).Within(1e-4f));
+
+            var switchUnsynced = manager.GetComponentData<TimelineLayeredClip>(entity);
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+            {
+                Clip = Ref(101),
+                Layer = 0,
+                Weight = 1f,
+                BlendSeconds = 0f,
+                End = ClipEnd.Loop,
+                Synced = false
+            }, true), ref switchUnsynced);
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+            {
+                Clip = Ref(101),
+                Layer = 1,
+                MaskMode = LayerMaskMode.FullBody,
+                Weight = 1f,
+                BlendSeconds = 0f,
+                End = ClipEnd.Loop,
+                Synced = false
+            }, true), ref switchUnsynced);
+            manager.SetComponentData(entity, switchUnsynced);
+
+            Tick();
+
+            states = manager.GetBuffer<ClipState>(entity);
+            var idxUnsyncedL0 = Playback.Find(states, 0, clip0);
+            Assert.That(idxUnsyncedL0, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idxUnsyncedL0].Synced, Is.False);
+            Assert.That(states[idxUnsyncedL0].Phase, Is.EqualTo(0f).Within(1e-4f));
+            var idxUnsyncedL1 = Playback.Find(states, 1, clip0);
+            Assert.That(idxUnsyncedL1, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idxUnsyncedL1].Synced, Is.False);
+            Assert.That(states[idxUnsyncedL1].Phase, Is.EqualTo(0f).Within(1e-4f));
+        }
+
+        [Test]
+        public void OverlappingClipEndWithStopOnExitDoesNotStopSuccessor()
+        {
+            var manager = world.EntityManager;
+            var library = new TlLibrary(LibrarySettings.Default);
+            var blobs = new List<BlobAssetReference<TlTimelineBlob>>();
+            try
+            {
+                var catalog = LibraryBake.Kinds(new[] { typeof(LayeredPlayKind).Assembly });
+                var manifest = LibraryBake.Manifest(Array.Empty<string>(), Array.Empty<string>(), 60);
+                var tl = new TypedTimeline { Name = "overlap", Duration = 12, Loops = false };
+
+                var trackA = new TypedTrack { Type = typeof(TlNoSettings<LayeredClip>) };
+                trackA.Clips.Add(new TypedClip
+                {
+                    Type = typeof(LayeredClip),
+                    Start = 0,
+                    End = 6,
+                    Data = SerializeClip(new LayeredClip { Clip = Ref(101), Layer = 2, Weight = 1f, BlendSeconds = 0f, End = ClipEnd.Loop, StopOnExit = true })
+                });
+                var trackB = new TypedTrack { Type = typeof(TlNoSettings<LayeredClip>) };
+                trackB.Clips.Add(new TypedClip
+                {
+                    Type = typeof(LayeredClip),
+                    Start = 2,
+                    End = 10,
+                    Data = SerializeClip(new LayeredClip { Clip = Ref(102), Layer = 2, Weight = 1f, BlendSeconds = 0f, End = ClipEnd.Loop, StopOnExit = true })
+                });
+                tl.Tracks.Add(trackA);
+                tl.Tracks.Add(trackB);
+
+                var tlb = LibraryBake.BakeTyped(tl, manifest);
+                var blob = TlTimelineBlobs.Create(new Hash128(1, 0, 0, 1), 60, tl.Name, tlb,
+                    LibraryBake.KindPayload(tl.Name, tlb, catalog), null, null, null);
+                blobs.Add(blob);
+                var errors = new List<string>();
+                Assert.That(library.Add(blobs, errors), Is.True, string.Join("\n", errors));
+
+                var published = library.Publish(manager);
+                var reach = world.CreateSystem<TlKindReachSystem>();
+                var tlTick = world.CreateSystem<TimelineKindTickSystem>();
+                var apply = world.CreateSystem<TlKindSystem<TlAuto_SA_Tl_Jobs>>();
+
+                var types = new List<ComponentType>
+                {
+                    typeof(global::Tl.Unity.Playback),
+                    typeof(TimelineRequest),
+                    typeof(TimelinePlaying),
+                    typeof(TimelineLayeredClip)
+                };
+                types.AddRange(LayeredPlayKindKind.Types);
+                var entity = manager.CreateEntity(types.ToArray());
+                manager.SetComponentEnabled<TimelinePlaying>(entity, false);
+                LayeredPlayKindKind.Init(manager, entity);
+                manager.AddBuffer<ClipState>(entity);
+                var clips = manager.AddBuffer<ClipAsset>(entity);
+                clips.Add(new ClipAsset { Value = idle });
+                clips.Add(new ClipAsset { Value = walk });
+                var sources = manager.AddBuffer<ClipSource>(entity);
+                sources.Add(Source(101));
+                sources.Add(Source(102));
+
+                manager.GetBuffer<TimelineRequest>(entity).Add(TimelineRequest.Start(0, 1, 0));
+
+                void StepAll()
+                {
+                    manager.SetComponentData(published, new TimelineStep { Forward = true });
+                    reach.Update(world.Unmanaged);
+                    tlTick.Update(world.Unmanaged);
+                    apply.Update(world.Unmanaged);
+                    world.GetExistingSystem<TimelineClipSystem>().Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+                }
+
+                StepAll();
+                var clipA = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 0);
+                var clipB = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 1);
+                Assert.That(Playback.IsPlaying(manager.GetBuffer<ClipState>(entity), 2, clipA), Is.True);
+
+                StepAll();
+                StepAll();
+                Assert.That(Playback.IsPlaying(manager.GetBuffer<ClipState>(entity), 2, clipB), Is.True);
+
+                for (var t = 3; t <= 7; t++)
+                    StepAll();
+                Assert.That(Playback.IsPlaying(manager.GetBuffer<ClipState>(entity), 2, clipB), Is.True);
+
+                for (var t = 8; t <= 11; t++)
+                    StepAll();
+                Assert.That(Playback.IsPlaying(manager.GetBuffer<ClipState>(entity), 2, clipB), Is.False);
+            }
+            finally
+            {
+                world.EntityManager.CompleteAllTrackedJobs();
+                foreach (var b in blobs)
+                    if (b.IsCreated)
+                        b.Dispose();
+                library.Dispose();
+            }
+        }
+
+        [Test]
+        public void ScrubClipHitsFinalFrameAndRestoresPriorLoopPlaybackOnExit()
+        {
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity();
+            manager.AddComponentData(entity, new TimelineScrubState());
+            var initial = manager.AddBuffer<ClipState>(entity);
+            var clips = manager.AddBuffer<ClipAsset>(entity);
+            clips.Add(new ClipAsset { Value = idle });
+            clips.Add(new ClipAsset { Value = walk });
+            var sources = manager.AddBuffer<ClipSource>(entity);
+            sources.Add(Source(101));
+            sources.Add(Source(102));
+
+            var clip1 = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 1);
+            var playBuf = manager.GetBuffer<ClipState>(entity);
+            Playback.Play(ref playBuf, clip1, PlayOptions.Default.WithLayer(1).WithWrap(SA.Wrap.Loop).WithSpeed(1.5f));
+            var initIdx = Playback.Find(playBuf, 1, clip1);
+            var initState = playBuf[initIdx];
+            initState.Weight = 0.9f;
+            playBuf[initIdx] = initState;
+
+            var s0 = manager.GetComponentData<TimelineScrubState>(entity);
+            ScrubClipKind.Apply(ScrubClipTrack.SampleOf(new ScrubClip
+            {
+                Clip = Ref(102),
+                Layer = 1,
+                Weight = 0.4f,
+                StartPhase = 0f,
+                EndPhase = 1f,
+                FreezeInEditAndScrub = true
+            }, 1f), ref s0);
+            manager.SetComponentData(entity, s0);
+
+            Tick();
+
+            var st = manager.GetBuffer<ClipState>(entity)[0];
+            Assert.That(st.Wrap, Is.EqualTo(SA.Wrap.Clamp));
+            Assert.That(st.Phase, Is.EqualTo(1f).Within(1e-4f));
+            Assert.That(st.Speed, Is.EqualTo(0f));
+            Assert.That(st.Weight, Is.EqualTo(0.4f).Within(1e-4f));
+
+            var s1 = manager.GetComponentData<TimelineScrubState>(entity);
+            ScrubClipKind.Apply(ScrubClipTrack.SampleOf(new ScrubClip
+            {
+                Clip = Ref(102),
+                Layer = 1,
+                Weight = 0.6f,
+                StartPhase = 0f,
+                EndPhase = 1f,
+                FreezeInEditAndScrub = false
+            }, 0.5f), ref s1);
+            manager.SetComponentData(entity, s1);
+
+            Tick();
+
+            st = manager.GetBuffer<ClipState>(entity)[0];
+            Assert.That(st.Phase, Is.EqualTo(0.5f).Within(1e-4f));
+            Assert.That(st.Speed, Is.EqualTo(1.5f).Within(1e-4f));
+
+            Tick();
+
+            st = manager.GetBuffer<ClipState>(entity)[0];
+            Assert.That(st.Wrap, Is.EqualTo(SA.Wrap.Loop));
+            Assert.That(st.Speed, Is.EqualTo(1.5f).Within(1e-4f));
+            Assert.That(st.Weight, Is.EqualTo(0.9f).Within(1e-4f));
         }
     }
 }

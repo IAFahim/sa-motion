@@ -54,7 +54,7 @@ namespace SA.Layers
                 in Rig rig,
                 ref MotionBlackboard board,
                 in DynamicBuffer<ClipAsset> clips,
-                in DynamicBuffer<LayerCommand> commands,
+                ref DynamicBuffer<LayerCommand> commands,
                 ref DynamicBuffer<ClipState> states,
                 ref DynamicBuffer<TransitionIntent> intents)
             {
@@ -62,7 +62,7 @@ namespace SA.Layers
                     return;
                 var ragdollActive = IsRagdollActive(entity, board, RagdollLookup);
                 MaskLookup.TryGetBuffer(entity, out var masks);
-                ApplyCommands(ref board, clips, commands, masks, ragdollActive, ref states, ref intents, true);
+                ApplyCommands(ref board, clips, ref commands, masks, ragdollActive, ref states, ref intents, true);
             }
         }
 
@@ -78,7 +78,7 @@ namespace SA.Layers
                 in Rig rig,
                 ref MotionBlackboard board,
                 in DynamicBuffer<ClipAsset> clips,
-                in DynamicBuffer<LayerCommand> commands,
+                ref DynamicBuffer<LayerCommand> commands,
                 ref DynamicBuffer<ClipState> states)
             {
                 if (!rig.Value.IsCreated)
@@ -86,7 +86,7 @@ namespace SA.Layers
                 var ragdollActive = IsRagdollActive(entity, board, RagdollLookup);
                 MaskLookup.TryGetBuffer(entity, out var masks);
                 DynamicBuffer<TransitionIntent> empty = default;
-                ApplyCommands(ref board, clips, commands, masks, ragdollActive, ref states, ref empty, false);
+                ApplyCommands(ref board, clips, ref commands, masks, ragdollActive, ref states, ref empty, false);
             }
         }
 
@@ -103,7 +103,7 @@ namespace SA.Layers
         static void ApplyCommands(
             ref MotionBlackboard board,
             in DynamicBuffer<ClipAsset> clips,
-            in DynamicBuffer<LayerCommand> commands,
+            ref DynamicBuffer<LayerCommand> commands,
             in DynamicBuffer<MaskAsset> masks,
             bool ragdollActive,
             ref DynamicBuffer<ClipState> states,
@@ -154,32 +154,57 @@ namespace SA.Layers
                 if (cmd.Clip.Index >= clips.Length || !clips[cmd.Clip.Index].Value.IsCreated)
                     continue;
 
+                var blend = cmd.BlendSeconds >= 0f ? cmd.BlendSeconds : 0.15f;
+                var speed = cmd.Speed != 0f ? cmd.Speed : 1f;
+                var needsSeek = cmd.SeekPhase != 0 && cmd.CommandToken != cmd.AppliedToken;
+
                 var existingIdx = Playback.Find(states, layer, cmd.Clip);
                 if (existingIdx >= 0 && Playback.IsPlaying(states, layer, cmd.Clip))
                 {
-                    var existing = states[existingIdx];
-                    existing.Weight = math.saturate(resolvedWeight);
-                    existing.Speed = cmd.Speed != 0f ? cmd.Speed : 1f;
-                    states[existingIdx] = existing;
+                    if (needsSeek)
+                    {
+                        if (hasInertial && layer == 0)
+                            TransitionPlayback.Inertialize(ref intents, blend);
+                        var seeking = states[existingIdx];
+                        seeking.Phase = Sampling.Wrapped(cmd.TargetPhase, seeking.Wrap);
+                        seeking.Weight = math.saturate(resolvedWeight);
+                        seeking.Speed = speed;
+                        states[existingIdx] = seeking;
+                        cmd.AppliedToken = cmd.CommandToken;
+                        commands[i] = cmd;
+                    }
+                    else
+                    {
+                        var existing = states[existingIdx];
+                        existing.Weight = math.saturate(resolvedWeight);
+                        existing.Speed = speed;
+                        states[existingIdx] = existing;
+                    }
                     continue;
                 }
 
                 var mask = ResolveMask(masks, cmd.MaskMode);
+                if (mask.IsNone)
+                    continue;
+
                 var options = PlayOptions.Default
                     .WithLayer(layer)
                     .WithMode(cmd.Mode)
                     .WithMask(mask)
                     .WithWrap(cmd.Wrap)
-                    .WithSpeed(cmd.Speed != 0f ? cmd.Speed : 1f)
-                    .WithMirror(cmd.Mirror != 0);
+                    .WithSpeed(speed)
+                    .WithMirror(cmd.Mirror != 0)
+                    .WithRestart(needsSeek || cmd.Synced == 0);
 
-                var blend = cmd.BlendSeconds >= 0f ? cmd.BlendSeconds : 0.15f;
                 if (hasInertial && layer == 0)
                 {
                     var seq = ++board.TransitionKey;
-                    TransitionPlayback.PlaySynced(ref states, ref intents, seq, cmd.Clip, blend, options);
+                    if (!needsSeek && cmd.Synced != 0)
+                        TransitionPlayback.PlaySynced(ref states, ref intents, seq, cmd.Clip, blend, options);
+                    else
+                        TransitionPlayback.Play(ref states, ref intents, seq, cmd.Clip, blend, options);
                 }
-                else if (cmd.Synced != 0)
+                else if (!needsSeek && cmd.Synced != 0)
                 {
                     Span<ClipId> singleClip = stackalloc ClipId[1];
                     Span<float> singleWeight = stackalloc float[1];
@@ -197,19 +222,18 @@ namespace SA.Layers
                 {
                     var st = states[idx];
                     st.Weight = math.saturate(resolvedWeight);
+                    if (needsSeek)
+                    {
+                        st.Phase = Sampling.Wrapped(cmd.TargetPhase, st.Wrap);
+                        cmd.AppliedToken = cmd.CommandToken;
+                        commands[i] = cmd;
+                    }
                     states[idx] = st;
                 }
             }
         }
 
-        static MaskId ResolveMask(in DynamicBuffer<MaskAsset> masks, LayerMaskMode mode)
-        {
-            if (mode == LayerMaskMode.FullBody || !masks.IsCreated || masks.Length == 0)
-                return MaskId.Full;
-            var index = (int)mode;
-            if (index >= 0 && index < masks.Length && masks[index].Value.IsCreated)
-                return Names.MaskAt(masks.AsNativeArray().AsReadOnlySpan(), index);
-            return MaskId.Full;
-        }
+        static MaskId ResolveMask(in DynamicBuffer<MaskAsset> masks, LayerMaskMode mode) =>
+            global::SA.Tl.TimelineClipSystem.ResolveMask(masks, mode);
     }
 }

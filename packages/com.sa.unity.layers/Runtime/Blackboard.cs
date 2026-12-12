@@ -73,6 +73,7 @@ namespace SA.Layers
         public float ActiveClipTime;
         public float SearchTimer;
         public uint TransitionKey;
+        public uint CommandSequence;
 
         public static MotionBlackboard Default => new MotionBlackboard
         {
@@ -94,6 +95,10 @@ namespace SA.Layers
         public float Weight;
         public float BlendSeconds;
         public float Speed;
+        public float TargetPhase;
+        public byte SeekPhase;
+        public uint CommandToken;
+        public uint AppliedToken;
         public byte Synced;
         public byte Mirror;
         public byte Active;

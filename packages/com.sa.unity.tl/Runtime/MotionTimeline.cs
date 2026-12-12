@@ -17,6 +17,7 @@ namespace SA.Tl
     {
         public float3 TargetLocalOffset;
         public float Weight;
+        public float WeightSum;
         public float MaxRadians;
     }
 
@@ -33,6 +34,7 @@ namespace SA.Tl
             {
                 TargetLocalOffset = clip.TargetLocalOffset * w,
                 Weight = w,
+                WeightSum = w,
                 MaxRadians = clip.MaxRadians > 0f ? clip.MaxRadians : math.PI * 0.5f
             };
         }
@@ -44,6 +46,7 @@ namespace SA.Tl
         public static void Combine(ref LookAtSample total, in LookAtSample next)
         {
             total.TargetLocalOffset += next.TargetLocalOffset;
+            total.WeightSum += next.WeightSum;
             total.Weight = math.max(total.Weight, next.Weight);
             if (next.MaxRadians > 0f)
                 total.MaxRadians = total.MaxRadians > 0f ? math.min(total.MaxRadians, next.MaxRadians) : next.MaxRadians;
@@ -52,7 +55,7 @@ namespace SA.Tl
         public static void Apply(in LookAtSample value, ref TimelineLookAtState state)
         {
             state.Weight = math.saturate(value.Weight);
-            state.TargetOffset = value.Weight > 1e-4f ? value.TargetLocalOffset / value.Weight : value.TargetLocalOffset;
+            state.TargetOffset = value.WeightSum > 1e-4f ? value.TargetLocalOffset / value.WeightSum : value.TargetLocalOffset;
             state.MaxRadians = value.MaxRadians > 0f ? value.MaxRadians : math.PI * 0.5f;
             state.Active = value.Weight > 1e-4f;
             state.Version++;

@@ -108,7 +108,14 @@ namespace SA.Animation
             }
 
             var damping = HalfLifeSpringConstant / halfLifeSeconds;
-            var decay = (float)Math.Exp(-damping * deltaSeconds);
+            var u = damping * deltaSeconds;
+            if (u > 60f)
+            {
+                value = target;
+                velocity = 0f;
+                return;
+            }
+            var decay = (float)Math.Exp(-u);
             var j0 = value - target;
             var j1 = velocity + j0 * damping;
             value = decay * (j0 + j1 * deltaSeconds) + target;
@@ -137,7 +144,6 @@ namespace SA.Animation
             if (count <= 0)
                 return 0;
 
-            var startPos = input.CurrentPosition.IsFinite ? input.CurrentPosition : Float3.Zero;
             var startFacing = WrapAngle(input.CurrentFacingRadians);
             var desiredDir = input.DesiredInputDirection.IsFinite ? input.DesiredInputDirection : Float2.Zero;
             var desiredLenSq = desiredDir.LengthSquared;
@@ -155,31 +161,42 @@ namespace SA.Animation
             var targetVel = desiredDir * desiredSpeed;
             var targetFacing = WrapAngle(input.DesiredFacingRadians);
             var halfLife = Scalar.IsFinite(input.HalfLifeSeconds) && input.HalfLifeSeconds > 1e-4f ? input.HalfLifeSeconds : 0.15f;
+            var damping = HalfLifeSpringConstant / halfLife;
+            var invDamping = 1f / damping;
+            var startVel = input.CurrentVelocity.IsFinite ? input.CurrentVelocity : Float2.Zero;
+            var j0Vel = startVel - targetVel;
 
             for (var i = 0; i < count; i++)
             {
                 var targetTime = Scalar.IsFinite(timeOffsetsSeconds[i]) && timeOffsetsSeconds[i] > 0f ? timeOffsetsSeconds[i] : 0f;
-                var simPos = startPos;
-                var simVel = input.CurrentVelocity.IsFinite ? input.CurrentVelocity : Float2.Zero;
-                var accelX = 0f;
-                var accelY = 0f;
+                var u = damping * targetTime;
+                Float2 simVel;
+                Float2 worldDelta;
+                if (u > 60f)
+                {
+                    simVel = targetVel;
+                    var dx = targetVel.X * targetTime + j0Vel.X * (2f * invDamping);
+                    var dy = targetVel.Y * targetTime + j0Vel.Y * (2f * invDamping);
+                    worldDelta = new Float2(ClampFiniteDisplacement(dx, targetVel.X), ClampFiniteDisplacement(dy, targetVel.Y));
+                }
+                else
+                {
+                    var decay = (float)Math.Exp(-u);
+                    var velFactor = decay * (1f + u);
+                    simVel = new Float2(targetVel.X + j0Vel.X * velFactor, targetVel.Y + j0Vel.Y * velFactor);
+                    var dispFactor = 2f * invDamping - decay * (2f * invDamping + targetTime);
+                    worldDelta = new Float2(
+                        targetVel.X * targetTime + j0Vel.X * dispFactor,
+                        targetVel.Y * targetTime + j0Vel.Y * dispFactor);
+                }
+
                 var simFacing = startFacing;
                 var angVel = 0f;
-
-                var remaining = targetTime;
-                while (remaining > 1e-5f)
-                {
-                    var dt = remaining > 0.02f ? 0.02f : remaining;
-                    CriticallyDampedSpring(ref simVel.X, ref accelX, targetVel.X, halfLife, dt);
-                    CriticallyDampedSpring(ref simVel.Y, ref accelY, targetVel.Y, halfLife, dt);
-                    CriticallyDampedSpringAngle(ref simFacing, ref angVel, targetFacing, halfLife, dt);
-                    simPos = new Float3(simPos.X + simVel.X * dt, simPos.Y, simPos.Z + simVel.Y * dt);
-                    remaining -= dt;
-                }
+                CriticallyDampedSpringAngle(ref simFacing, ref angVel, targetFacing, halfLife, targetTime);
 
                 output[i] = new TrajectoryPoint
                 {
-                    LocalPosition = WorldToLocal3D(simPos - startPos, startFacing),
+                    LocalPosition = WorldToLocal3D(new Float3(worldDelta.X, 0f, worldDelta.Y), startFacing),
                     LocalVelocity = WorldToLocalPlanar(simVel, startFacing),
                     RelativeFacingRadians = ShortestAngleDelta(startFacing, simFacing),
                     TimeOffsetSeconds = targetTime
@@ -187,6 +204,13 @@ namespace SA.Animation
             }
 
             return count;
+        }
+
+        static float ClampFiniteDisplacement(float value, float signSource)
+        {
+            if (Scalar.IsFinite(value))
+                return value;
+            return signSource >= 0f ? 1e30f : -1e30f;
         }
     }
 }

@@ -13,9 +13,28 @@ namespace SA.Layers
     [UpdateAfter(typeof(MotionWarpSystem))]
     public partial struct PostAnimBridgeSystem : ISystem
     {
+        ComponentLookup<Ragdoll> ragdollLookup;
+        ComponentLookup<MotionBlackboard> boardLookup;
+        ComponentLookup<LocalTransform> transformLookup;
+        BufferLookup<RagdollHit> hitLookup;
+
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
+        {
+            ragdollLookup = state.GetComponentLookup<Ragdoll>(false);
+            boardLookup = state.GetComponentLookup<MotionBlackboard>(false);
+            transformLookup = state.GetComponentLookup<LocalTransform>(true);
+            hitLookup = state.GetBufferLookup<RagdollHit>(false);
+        }
+
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
+            ragdollLookup.Update(ref state);
+            boardLookup.Update(ref state);
+            transformLookup.Update(ref state);
+            hitLookup.Update(ref state);
+
             foreach (var (lookState, transform, constraints) in SystemAPI.Query<RefRW<TimelineLookAtState>, RefRO<LocalTransform>, DynamicBuffer<LookAtConstraint>>())
             {
                 ref var ls = ref lookState.ValueRW;
@@ -32,23 +51,57 @@ namespace SA.Layers
                 constraintBuffer[0] = constraint;
             }
 
-            foreach (var (reactState, ragdoll) in SystemAPI.Query<RefRW<TimelineReactionState>, RefRW<Ragdoll>>())
+            foreach (var (reactState, entity) in SystemAPI.Query<RefRW<TimelineReactionState>>().WithEntityAccess())
             {
                 ref var rs = ref reactState.ValueRW;
                 if (!rs.TryConsume())
                     continue;
                 if (!rs.Active)
                     continue;
-                ref var r = ref ragdoll.ValueRW;
-                if (rs.TriggerRagdoll)
+
+                if ((rs.TriggerRagdoll || rs.PhysicsWeight > 1e-4f) && ragdollLookup.HasComponent(entity))
                 {
-                    r.Mode = RagdollMode.Limp;
-                    r.Strength = 0f;
+                    var r = ragdollLookup[entity];
+                    if (rs.TriggerRagdoll)
+                    {
+                        r.Mode = RagdollMode.Limp;
+                        r.Strength = 0f;
+                    }
+                    else
+                    {
+                        var maxStr = r.MaxStrength > 0f ? r.MaxStrength : 1f;
+                        r.Strength = math.lerp(maxStr, 0f, math.saturate(rs.PhysicsWeight));
+                    }
+                    ragdollLookup[entity] = r;
                 }
-                else
+
+                if (rs.HitImpulseWeight > 1e-4f)
                 {
-                    var maxStr = r.MaxStrength > 0f ? r.MaxStrength : 1f;
-                    r.Strength = math.lerp(maxStr, 0f, math.saturate(rs.PhysicsWeight));
+                    var impulseWeight = math.saturate(rs.HitImpulseWeight);
+                    if (boardLookup.HasComponent(entity))
+                    {
+                        var b = boardLookup[entity];
+                        b.HitReactionWeight = math.max(b.HitReactionWeight, impulseWeight);
+                        boardLookup[entity] = b;
+                    }
+                    if (hitLookup.HasBuffer(entity))
+                    {
+                        var point = float3.zero;
+                        var dir = new float3(0f, 0f, -1f);
+                        if (transformLookup.HasComponent(entity))
+                        {
+                            var xf = transformLookup[entity];
+                            point = xf.Position + math.up();
+                            dir = -xf.Forward();
+                        }
+                        var hits = hitLookup[entity];
+                        hits.Add(new RagdollHit
+                        {
+                            Role = 0,
+                            Impulse = dir * (impulseWeight * 10f),
+                            Point = point
+                        });
+                    }
                 }
             }
 

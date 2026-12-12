@@ -11,6 +11,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
 using UnityEngine;
+using UnityEngine.TestTools;
 using Hash128 = Unity.Entities.Hash128;
 
 namespace SA.Layers.Tests
@@ -79,13 +80,15 @@ namespace SA.Layers.Tests
             }
 
             masks = new MaskAsset[maskCount];
+            string[] canonicalMaskNames = { "FullBody", "UpperBody", "ArmsOnly", "HeadFace", "SpineAndUp" };
             for (var m = 0; m < maskCount; m++)
             {
                 using var mb = new BlobBuilder(Allocator.Temp);
                 ref var mask = ref mb.ConstructRoot<BoneMask>();
                 mask.Id = new Hash128(903u, (uint)m, (uint)boneCount, 1u);
                 mask.RigId = skeleton.Value.Id;
-                mask.NameHash = (uint)(700 + m);
+                var maskName = m < canonicalMaskNames.Length ? canonicalMaskNames[m] : $"Mask_{m}";
+                mask.NameHash = Names.Hash(new FixedString64Bytes(maskName));
                 var w = mb.Allocate(ref mask.Weights, boneCount);
                 for (var b = 0; b < boneCount; b++)
                     w[b] = m == 0 || b >= 4 ? 1f : 0f;
@@ -170,72 +173,116 @@ namespace SA.Layers.Tests
             BlobAssetReference<MotionDatabaseBlob> dbBlob = default;
             try
             {
-                using (var builder = new BlobBuilder(Allocator.Temp))
+            using (var builder = new BlobBuilder(Allocator.Temp))
+            {
+                ref var root = ref builder.ConstructRoot<MotionDatabaseBlob>();
+                var features = builder.Allocate(ref root.Features, 4);
+                features[0] = new MotionFeatureDescriptor
                 {
-                    ref var root = ref builder.ConstructRoot<MotionDatabaseBlob>();
-                    var features = builder.Allocate(ref root.Features, 3);
-                    features[0] = new MotionFeatureDescriptor
-                    {
-                        TrajPosNear = new Float2(0f, 0.2f),
-                        TrajPosMid = new Float2(0f, 0.4f),
-                        TrajPosFar = new Float2(0f, 0.6f),
-                        TrajDirFar = new Float2(0f, 1f),
-                        PlanarVelocity = new Float2(0f, 0f),
-                        Tags = (uint)MotionTagFlags.Grounded,
-                        ClipIndex = 0,
-                        ClipTimeSeconds = 0f
-                    };
-                    features[1] = new MotionFeatureDescriptor
-                    {
-                        TrajPosNear = new Float2(0f, 0.8f),
-                        TrajPosMid = new Float2(0f, 1.6f),
-                        TrajPosFar = new Float2(0f, 2.4f),
-                        TrajDirFar = new Float2(0f, 1f),
-                        PlanarVelocity = new Float2(0f, 4f),
-                        Tags = (uint)MotionTagFlags.Grounded,
-                        ClipIndex = 1,
-                        ClipTimeSeconds = 0.2f
-                    };
-                    features[2] = new MotionFeatureDescriptor
-                    {
-                        TrajPosNear = new Float2(0f, 0.8f),
-                        TrajPosMid = new Float2(0f, 1.6f),
-                        TrajPosFar = new Float2(0f, 2.4f),
-                        TrajDirFar = new Float2(0f, 1f),
-                        PlanarVelocity = new Float2(0f, 4f),
-                        Tags = (uint)(MotionTagFlags.Grounded | MotionTagFlags.Injured),
-                        ClipIndex = 2,
-                        ClipTimeSeconds = 0.1f
-                    };
-                    dbBlob = builder.CreateBlobAssetReference<MotionDatabaseBlob>(Allocator.Persistent);
-                }
+                    TrajPosNear = new Float2(0f, 0.2f),
+                    TrajPosMid = new Float2(0f, 0.4f),
+                    TrajPosFar = new Float2(0f, 0.6f),
+                    TrajDirFar = new Float2(0f, 1f),
+                    PlanarVelocity = new Float2(0f, 0f),
+                    Tags = (uint)MotionTagFlags.Grounded,
+                    ClipIndex = 0,
+                    ClipTimeSeconds = 0f,
+                    NormalizedPhase = 0f
+                };
+                features[1] = new MotionFeatureDescriptor
+                {
+                    TrajPosNear = new Float2(0f, 0.8f),
+                    TrajPosMid = new Float2(0f, 1.6f),
+                    TrajPosFar = new Float2(0f, 2.4f),
+                    TrajDirFar = new Float2(0f, 1f),
+                    PlanarVelocity = new Float2(0f, 4f),
+                    Tags = (uint)MotionTagFlags.Grounded,
+                    ClipIndex = 1,
+                    ClipTimeSeconds = 0.6f,
+                    NormalizedPhase = 0.6f
+                };
+                features[2] = new MotionFeatureDescriptor
+                {
+                    TrajPosNear = new Float2(0f, 0.8f),
+                    TrajPosMid = new Float2(0f, 1.6f),
+                    TrajPosFar = new Float2(0f, 2.4f),
+                    TrajDirFar = new Float2(0f, 1f),
+                    PlanarVelocity = new Float2(0f, 4f),
+                    Tags = (uint)(MotionTagFlags.Grounded | MotionTagFlags.Injured),
+                    ClipIndex = 2,
+                    ClipTimeSeconds = 0.1f,
+                    NormalizedPhase = 0.1f
+                };
+                features[3] = new MotionFeatureDescriptor
+                {
+                    TrajPosNear = new Float2(0f, 0.8f),
+                    TrajPosMid = new Float2(0f, 1.6f),
+                    TrajPosFar = new Float2(0f, 3.8f),
+                    TrajDirFar = new Float2(0f, 1f),
+                    PlanarVelocity = new Float2(0f, 5f),
+                    Tags = (uint)MotionTagFlags.Grounded,
+                    ClipIndex = 1,
+                    ClipTimeSeconds = 0.75f,
+                    NormalizedPhase = 0.75f
+                };
+                dbBlob = builder.CreateBlobAssetReference<MotionDatabaseBlob>(Allocator.Persistent);
+            }
 
-                var manager = world.EntityManager;
-                var sys = world.CreateSystem<MotionMatchingSystem>();
-                var entity = manager.CreateEntity(typeof(MotionBlackboard), typeof(MotionDatabaseRef));
-                var board = MotionBlackboard.Default;
-                board.PlanarVelocity = new float2(0f, 4f);
-                board.HorizonNear = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 0.8f) };
-                board.HorizonMid = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 1.6f) };
-                board.HorizonFar = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 2.4f) };
-                board.RequiredTags = (uint)MotionTagFlags.Grounded;
-                board.ForbiddenTags = (uint)MotionTagFlags.Injured;
-                manager.SetComponentData(entity, board);
-                manager.SetComponentData(entity, new MotionDatabaseRef { Value = dbBlob, Weights = MotionFeatureWeights.Default, QueryIntervalSeconds = 0.05f });
-                var clipBuf = manager.AddBuffer<ClipAsset>(entity);
-                foreach (var c in clips)
-                    clipBuf.Add(c);
-                manager.AddBuffer<LayerCommand>(entity);
+            var manager = world.EntityManager;
+            var matchSys = world.CreateSystem<MotionMatchingSystem>();
+            var directorSys = world.CreateSystem<LayeredDirectorSystem>();
+            var entity = manager.CreateEntity(typeof(Rig), typeof(MotionBlackboard), typeof(MotionDatabaseRef));
+            manager.SetComponentData(entity, new Rig { Value = skeleton });
+            var board = MotionBlackboard.Default;
+            board.PlanarVelocity = new float2(0f, 4f);
+            board.HorizonNear = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 0.8f) };
+            board.HorizonMid = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 1.6f) };
+            board.HorizonFar = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 2.4f) };
+            board.RequiredTags = (uint)MotionTagFlags.Grounded;
+            board.ForbiddenTags = (uint)MotionTagFlags.Injured;
+            manager.SetComponentData(entity, board);
+            manager.SetComponentData(entity, new MotionDatabaseRef { Value = dbBlob, Weights = MotionFeatureWeights.Default, QueryIntervalSeconds = 0.05f });
+            var clipBuf = manager.AddBuffer<ClipAsset>(entity);
+            foreach (var c in clips)
+                clipBuf.Add(c);
+            manager.AddBuffer<ClipState>(entity);
+            manager.AddBuffer<TransitionIntent>(entity);
+            manager.AddBuffer<LayerCommand>(entity);
 
-                const float dt = 1f / 60f;
-                world.SetTime(new TimeData(dt, dt));
-                sys.Update(world.Unmanaged);
-                manager.CompleteAllTrackedJobs();
+            const float dt = 1f / 60f;
+            world.SetTime(new TimeData(dt, dt));
+            matchSys.Update(world.Unmanaged);
+            directorSys.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
 
-                var commands = manager.GetBuffer<LayerCommand>(entity);
-                Assert.That(commands.Length, Is.EqualTo(1));
-                Assert.That(commands[0].Slot, Is.EqualTo(AnimationLayerSlot.Locomotion));
-                Assert.That(commands[0].Clip.Index, Is.EqualTo((ushort)1));
+            var commands = manager.GetBuffer<LayerCommand>(entity);
+            Assert.That(commands.Length, Is.EqualTo(1));
+            Assert.That(commands[0].Slot, Is.EqualTo(AnimationLayerSlot.Locomotion));
+            Assert.That(commands[0].Clip.Index, Is.EqualTo((ushort)1));
+            var states = manager.GetBuffer<ClipState>(entity);
+            Assert.That(states.Length, Is.EqualTo(1));
+            Assert.That(states[0].Phase, Is.EqualTo(0.6f).Within(1e-4f));
+
+            var curState = states[0];
+            curState.Phase = 0.1f;
+            states[0] = curState;
+
+            var board2 = manager.GetComponentData<MotionBlackboard>(entity);
+            board2.PlanarVelocity = new float2(0f, 5f);
+            board2.HorizonFar = new TrajectoryPoint { LocalPosition = new Float3(0f, 0f, 3.8f) };
+            board2.SearchTimer = 0f;
+            manager.SetComponentData(entity, board2);
+
+            world.SetTime(new TimeData(dt * 2f, dt));
+            matchSys.Update(world.Unmanaged);
+            directorSys.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+
+            states = manager.GetBuffer<ClipState>(entity);
+            Assert.That(states.Length, Is.EqualTo(1));
+            Assert.That(states[0].Clip.Index, Is.EqualTo((ushort)1));
+            Assert.That(states[0].Phase, Is.EqualTo(0.75f).Within(1e-4f));
+            Assert.That(manager.GetBuffer<TransitionIntent>(entity).Length, Is.EqualTo(1));
             }
             finally
             {
@@ -534,6 +581,160 @@ namespace SA.Layers.Tests
                 if (entities.IsCreated) entities.Dispose();
                 DisposeAssets(skeleton, clips, masks, skin);
             }
+        }
+
+        [Test]
+        public void LayeredDirectorResolvesReorderedMasksByNameAndWarnsWhenMissing()
+        {
+            BuildSharedRigAndClips(8, 2, 5, out var skeleton, out var clips, out var masks, out var skin);
+            using var world = new World("SA.Layers.Tests.Masks");
+            try
+            {
+                var manager = world.EntityManager;
+                var director = world.CreateSystem<LayeredDirectorSystem>();
+                var entity = manager.CreateEntity(typeof(Rig), typeof(MotionBlackboard));
+                manager.SetComponentData(entity, new Rig { Value = skeleton });
+                manager.SetComponentData(entity, MotionBlackboard.Default);
+                var clipBuf = manager.AddBuffer<ClipAsset>(entity);
+                foreach (var c in clips) clipBuf.Add(c);
+                var maskBuf = manager.AddBuffer<MaskAsset>(entity);
+                maskBuf.Add(masks[3]);
+                maskBuf.Add(masks[0]);
+                maskBuf.Add(masks[1]);
+                manager.AddBuffer<ClipState>(entity);
+                var commands = manager.AddBuffer<LayerCommand>(entity);
+                commands.Add(new LayerCommand
+                {
+                    Slot = AnimationLayerSlot.UpperBody,
+                    Clip = Names.ClipAt(clips, 1),
+                    MaskMode = LayerMaskMode.UpperBody,
+                    Mode = global::SA.ClipMode.Override,
+                    Wrap = global::SA.Wrap.Loop,
+                    Weight = 1f,
+                    BlendSeconds = 0f,
+                    Speed = 1f,
+                    Active = 1
+                });
+
+                world.SetTime(new TimeData(0.016f, 1f / 60f));
+                director.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var states = manager.GetBuffer<ClipState>(entity);
+                Assert.That(states.Length, Is.EqualTo(1));
+                Assert.That(states[0].Mask.Index, Is.EqualTo(2));
+
+                commands = manager.GetBuffer<LayerCommand>(entity);
+                commands.Add(new LayerCommand
+                {
+                    Slot = AnimationLayerSlot.CoverPosture,
+                    Clip = Names.ClipAt(clips, 0),
+                    MaskMode = LayerMaskMode.ArmsOnly,
+                    Mode = global::SA.ClipMode.Override,
+                    Wrap = global::SA.Wrap.Loop,
+                    Weight = 1f,
+                    BlendSeconds = 0f,
+                    Speed = 1f,
+                    Active = 1
+                });
+
+                LogAssert.Expect(LogType.Warning, "SA: Requested LayerMaskMode mask was not found on this character rig.");
+                director.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                states = manager.GetBuffer<ClipState>(entity);
+                Assert.That(states.Length, Is.EqualTo(1));
+            }
+            finally
+            {
+                DisposeAssets(skeleton, clips, masks, skin);
+            }
+        }
+
+        [Test]
+        public void LoopingMotionWarpCompletesOutgoingWindowBeforeNewCycle()
+        {
+            BuildSharedRigAndClips(4, 1, 1, out var skeleton, out var clips, out var masks, out var skin);
+            using var world = new World("SA.Layers.Tests.LoopWarp");
+            try
+            {
+                var manager = world.EntityManager;
+                var warpSys = world.CreateSystem<MotionWarpSystem>();
+                var watchClip = Names.ClipAt(clips, 0);
+
+                var entity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget));
+                manager.SetComponentData(entity, LocalTransform.Identity);
+                var targetRot = quaternion.RotateY(math.PI * 0.5f);
+                manager.SetComponentData(entity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 3f),
+                    TargetRotation = targetRot,
+                    WatchLayer = 0,
+                    WatchClip = watchClip,
+                    StartPhase = 0.2f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 1
+                });
+                var states = manager.AddBuffer<ClipState>(entity);
+                states.Add(new ClipState { Clip = watchClip, Layer = 0, Wrap = global::SA.Wrap.Loop, Phase = 0.2f, Weight = 1f, Fade = 1f });
+
+                float[] phases = { 0.2f, 0.5f, 0.85f, 0.98f, 0.01f };
+                for (var step = 0; step < phases.Length; step++)
+                {
+                    var stBuf = manager.GetBuffer<ClipState>(entity);
+                    var st = stBuf[0];
+                    st.Phase = phases[step];
+                    stBuf[0] = st;
+                    world.SetTime(new TimeData((step + 1) * 0.05f, 0.05f));
+                    warpSys.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+                }
+
+                var xform = manager.GetComponentData<LocalTransform>(entity);
+                Assert.That(xform.Position.x, Is.EqualTo(2f).Within(1e-3f));
+                Assert.That(xform.Position.z, Is.EqualTo(3f).Within(1e-3f));
+                Assert.That(math.abs(math.dot(xform.Rotation, targetRot)), Is.GreaterThan(0.999f));
+            }
+            finally
+            {
+                DisposeAssets(skeleton, clips, masks, skin);
+            }
+        }
+
+        [Test]
+        public void PostAnimBridgeDrivesHitImpulseWithoutOverwritingRagdollStrength()
+        {
+            using var world = new World("SA.Layers.Tests.HitImpulse");
+            var manager = world.EntityManager;
+            var bridge = world.CreateSystem<PostAnimBridgeSystem>();
+
+            var entity = manager.CreateEntity(
+                typeof(LocalTransform),
+                typeof(MotionBlackboard),
+                typeof(TimelineReactionState),
+                typeof(Ragdoll));
+
+            manager.SetComponentData(entity, LocalTransform.Identity);
+            manager.SetComponentData(entity, MotionBlackboard.Default);
+            manager.SetComponentData(entity, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 85f, Spawned = 1 });
+            manager.SetComponentData(entity, new TimelineReactionState { PhysicsWeight = 0f, HitImpulseWeight = 0.6f, TriggerRagdoll = false, Active = true, Version = 1 });
+            manager.AddBuffer<RagdollHit>(entity);
+
+            world.SetTime(new TimeData(0.016f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+
+            var ragdoll = manager.GetComponentData<Ragdoll>(entity);
+            Assert.That(ragdoll.Mode, Is.EqualTo(RagdollMode.Tracking));
+            Assert.That(ragdoll.Strength, Is.EqualTo(85f).Within(1e-4f));
+
+            var board = manager.GetComponentData<MotionBlackboard>(entity);
+            Assert.That(board.HitReactionWeight, Is.EqualTo(0.6f).Within(1e-4f));
+
+            var hits = manager.GetBuffer<RagdollHit>(entity);
+            Assert.That(hits.Length, Is.EqualTo(1));
+            Assert.That(math.length(hits[0].Impulse), Is.EqualTo(6f).Within(1e-3f));
         }
     }
 }

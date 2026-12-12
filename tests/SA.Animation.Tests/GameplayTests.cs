@@ -108,6 +108,19 @@ namespace SA.Animation.Tests
             Assert.Equal(3, written);
             Assert.True(points[2].LocalPosition.X > points[0].LocalPosition.X);
             Assert.True(points[2].RelativeFacingRadians > 0.5f);
+
+            Span<float> extremeOffsets = stackalloc float[] { 1000000f, 1e12f, 1e30f };
+            Span<TrajectoryPoint> extremePoints = stackalloc TrajectoryPoint[3];
+            var extremeWritten = TrajectoryMath.PredictFuture(input, extremeOffsets, extremePoints);
+            Assert.Equal(3, extremeWritten);
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.True(extremePoints[i].LocalPosition.IsFinite);
+                Assert.True(extremePoints[i].LocalVelocity.IsFinite);
+                Assert.True(Scalar.IsFinite(extremePoints[i].RelativeFacingRadians));
+                Assert.Equal(4f, extremePoints[i].LocalVelocity.X, 3);
+                Assert.Equal(0f, extremePoints[i].LocalVelocity.Y, 3);
+            }
         }
 
         [Fact]

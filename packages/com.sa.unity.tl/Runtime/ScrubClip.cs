@@ -37,7 +37,7 @@ namespace SA.Tl
         {
             if (!clip.Clip.IsSet)
                 return default;
-            var baseWeight = clip.Weight > 0f ? clip.Weight : 1f;
+            var baseWeight = math.saturate(clip.Weight);
             var curveWeight = clip.UseWeightCurve ? math.saturate(clip.WeightCurve.Evaluate(progress)) : 1f;
             var end = clip.EndPhase != 0f || clip.StartPhase != 0f ? clip.EndPhase : 1f;
             var phase = math.lerp(clip.StartPhase, end, math.saturate(progress));
@@ -92,5 +92,12 @@ namespace SA.Tl
         public bool Active;
         public uint Version;
         public uint AppliedVersion;
+        public bool Scrubbing;
+        public AnimationClipRef ScrubbedClip;
+        public byte ScrubbedLayer;
+        public global::SA.Wrap SavedWrap;
+        public float SavedSpeed;
+        public float SavedWeight;
+        public bool HadPriorState;
     }
 }

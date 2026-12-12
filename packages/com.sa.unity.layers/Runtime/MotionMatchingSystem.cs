@@ -26,14 +26,36 @@ namespace SA.Layers
         {
             public float DeltaTime;
 
-            void Execute(ref MotionBlackboard board, in MotionDatabaseRef db, in DynamicBuffer<ClipAsset> clips, ref DynamicBuffer<LayerCommand> commands)
+            void Execute(
+                ref MotionBlackboard board,
+                in MotionDatabaseRef db,
+                in DynamicBuffer<ClipAsset> clips,
+                in DynamicBuffer<ClipState> states,
+                ref DynamicBuffer<LayerCommand> commands)
             {
                 if (!db.Value.IsCreated || db.Value.Value.Features.Length == 0 || clips.Length == 0)
                     return;
 
+                var actualTime = board.ActiveClipTime;
+                var clipSpan = clips.AsNativeArray().AsReadOnlySpan();
+                if (board.ActiveClipIndex >= 0 && board.ActiveClipIndex < clipSpan.Length && clipSpan[board.ActiveClipIndex].Value.IsCreated)
+                {
+                    var activeClipId = Names.ClipAt(clipSpan, board.ActiveClipIndex);
+                    var playingIdx = Playback.Find(states, (byte)AnimationLayerSlot.Locomotion, activeClipId);
+                    if (playingIdx >= 0)
+                    {
+                        var activeDuration = math.max(0f, clipSpan[board.ActiveClipIndex].Value.Value.Duration);
+                        var activePhase = Sampling.Shape(states[playingIdx].Phase, states[playingIdx].Wrap);
+                        actualTime = activePhase * activeDuration;
+                    }
+                }
+
                 board.SearchTimer -= DeltaTime;
                 if (board.SearchTimer > 0f && board.ActiveClipIndex >= 0)
+                {
+                    board.ActiveClipTime = actualTime;
                     return;
+                }
 
                 var interval = db.QueryIntervalSeconds > 0f ? db.QueryIntervalSeconds : 0.08f;
                 board.SearchTimer = interval;
@@ -64,21 +86,36 @@ namespace SA.Layers
                     board.RequiredTags,
                     board.ForbiddenTags,
                     board.ActiveClipIndex,
-                    board.ActiveClipTime);
+                    actualTime);
 
                 if (result.Found == 0)
+                {
+                    board.ActiveClipTime = actualTime;
                     return;
+                }
 
-                var clip = Names.ClipAt(clips.AsNativeArray().AsReadOnlySpan(), result.ClipIndex);
-                if (clip.IsNone)
+                var clip = Names.ClipAt(clipSpan, result.ClipIndex);
+                if (clip.IsNone || !clipSpan[result.ClipIndex].Value.IsCreated)
+                {
+                    board.ActiveClipTime = actualTime;
                     return;
+                }
 
-                var switchNeeded = board.ActiveClipIndex != result.ClipIndex || math.abs(result.ClipTimeSeconds - board.ActiveClipTime) > 0.25f;
-                if (!switchNeeded)
+                var jumpNeeded = board.ActiveClipIndex != result.ClipIndex || math.abs(result.ClipTimeSeconds - actualTime) > 0.25f;
+                if (!jumpNeeded)
+                {
+                    board.ActiveClipTime = actualTime;
                     return;
+                }
+
+                var winDuration = math.max(0f, clipSpan[result.ClipIndex].Value.Value.Duration);
+                var targetPhase = result.NormalizedPhase > 0f || winDuration <= 1e-5f
+                    ? FootPhase.WrapPhase(result.NormalizedPhase)
+                    : FootPhase.WrapPhase(result.ClipTimeSeconds / winDuration);
 
                 board.ActiveClipIndex = result.ClipIndex;
                 board.ActiveClipTime = result.ClipTimeSeconds;
+                var token = ++board.CommandSequence;
 
                 var speedRatio = ProportionWarp.SafeRatio(1f, board.Proportions.LegRatio);
                 var entry = new LayerCommand
@@ -91,7 +128,11 @@ namespace SA.Layers
                     Weight = 1f,
                     BlendSeconds = 0.16f,
                     Speed = speedRatio > 0f ? speedRatio : 1f,
-                    Synced = 1,
+                    TargetPhase = targetPhase,
+                    SeekPhase = 1,
+                    CommandToken = token,
+                    AppliedToken = 0,
+                    Synced = 0,
                     Mirror = 0,
                     Active = 1,
                     Clear = 0
