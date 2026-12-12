@@ -167,5 +167,108 @@ namespace SA.Tl.Tests
             Assert.That(AnimationClipRefs.Of(null).IsSet, Is.False);
             Assert.That(AnimationClipRefs.ClipOf(default), Is.Null);
         }
+
+        [Test]
+        public void LayeredClipPlaysConcurrentlyOnIndependentLayersAndStopsOnExit()
+        {
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity();
+            var layered = new TimelineLayeredClip();
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip { Clip = Ref(101), Layer = 0, Weight = 1f, BlendSeconds = 0.1f, End = ClipEnd.Loop }, true), ref layered);
+            LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip { Clip = Ref(102), Layer = 2, BlendMode = SA.ClipMode.Additive, Weight = 0.6f, BlendSeconds = 0.1f, End = ClipEnd.Loop, StopOnExit = true }, true), ref layered);
+            manager.AddComponentData(entity, layered);
+            manager.AddBuffer<ClipState>(entity);
+            manager.AddBuffer<TransitionIntent>(entity);
+            var clips = manager.AddBuffer<ClipAsset>(entity);
+            clips.Add(new ClipAsset { Value = idle });
+            clips.Add(new ClipAsset { Value = walk });
+            var sources = manager.AddBuffer<ClipSource>(entity);
+            sources.Add(Source(101));
+            sources.Add(Source(102));
+
+            Tick();
+
+            var clipAssets = manager.GetBuffer<ClipAsset>(entity);
+            var clip0 = Names.ClipAt(clipAssets.AsNativeArray().AsReadOnlySpan(), 0);
+            var clip1 = Names.ClipAt(clipAssets.AsNativeArray().AsReadOnlySpan(), 1);
+            var states = manager.GetBuffer<ClipState>(entity);
+            Assert.That(Playback.IsPlaying(states, 0, clip0), Is.True);
+            Assert.That(Playback.IsPlaying(states, 2, clip1), Is.True);
+            var idx2 = Playback.Find(states, 2, clip1);
+            Assert.That(states[idx2].Weight, Is.EqualTo(0.6f).Within(1e-4f));
+
+            var updated = manager.GetComponentData<TimelineLayeredClip>(entity);
+            LayeredPlayKind.Apply(LayeredClipTrack.StopRequestOf(new LayeredClip { Layer = 2, BlendSeconds = 0f, StopOnExit = true }, true), ref updated);
+            manager.SetComponentData(entity, updated);
+
+            Tick();
+
+            states = manager.GetBuffer<ClipState>(entity);
+            Assert.That(Playback.IsPlaying(states, 0, clip0), Is.True);
+            Assert.That(Playback.IsPlaying(states, 2, clip1), Is.False);
+        }
+
+        [Test]
+        public void ScrubClipSeeksExactPhaseForwardAndBackwardWithoutRebuildingClip()
+        {
+            var manager = world.EntityManager;
+            var entity = manager.CreateEntity();
+            var scrub = new TimelineScrubState();
+            ScrubClipKind.Apply(ScrubClipTrack.SampleOf(new ScrubClip { Clip = Ref(102), Layer = 1, Weight = 0.85f, StartPhase = 0f, EndPhase = 1f, FreezeInEditAndScrub = true }, 0.75f), ref scrub);
+            manager.AddComponentData(entity, scrub);
+            manager.AddBuffer<ClipState>(entity);
+            var clips = manager.AddBuffer<ClipAsset>(entity);
+            clips.Add(new ClipAsset { Value = idle });
+            clips.Add(new ClipAsset { Value = walk });
+            var sources = manager.AddBuffer<ClipSource>(entity);
+            sources.Add(Source(101));
+            sources.Add(Source(102));
+
+            Tick();
+
+            var clip1 = Names.ClipAt(manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan(), 1);
+            var states = manager.GetBuffer<ClipState>(entity);
+            var idx = Playback.Find(states, 1, clip1);
+            Assert.That(idx, Is.GreaterThanOrEqualTo(0));
+            Assert.That(states[idx].Phase, Is.EqualTo(0.75f).Within(1e-4f));
+            Assert.That(states[idx].Speed, Is.EqualTo(0f));
+
+            var cur = manager.GetComponentData<TimelineScrubState>(entity);
+            ScrubClipKind.Apply(ScrubClipTrack.SampleOf(new ScrubClip { Clip = Ref(102), Layer = 1, Weight = 0.85f, StartPhase = 0f, EndPhase = 1f, FreezeInEditAndScrub = true }, 0.15f), ref cur);
+            manager.SetComponentData(entity, cur);
+
+            Tick();
+
+            states = manager.GetBuffer<ClipState>(entity);
+            idx = Playback.Find(states, 1, clip1);
+            Assert.That(states[idx].Phase, Is.EqualTo(0.15f).Within(1e-4f));
+        }
+
+        [Test]
+        public void MotionTimelineTracksAccumulateLookAtReactionAndEventMarkers()
+        {
+            var lookAtState = new TimelineLookAtState();
+            var s0 = TimelineLookAtTrack.SampleOf(new TimelineLookAtClip { TargetLocalOffset = new Unity.Mathematics.float3(0f, 1.5f, 3f), Weight = 0.8f, MaxRadians = 1.1f }, 0.5f);
+            var s1 = TimelineLookAtTrack.SampleOf(new TimelineLookAtClip { TargetLocalOffset = new Unity.Mathematics.float3(1f, 1.5f, 3f), Weight = 0.4f, MaxRadians = 0.9f }, 0.5f);
+            TimelineLookAtKind.Combine(ref s0, s1);
+            TimelineLookAtKind.Apply(s0, ref lookAtState);
+            Assert.That(lookAtState.Active, Is.True);
+            Assert.That(lookAtState.Weight, Is.EqualTo(0.8f).Within(1e-4f));
+            Assert.That(lookAtState.MaxRadians, Is.EqualTo(0.9f).Within(1e-4f));
+
+            var reactState = new TimelineReactionState();
+            var r0 = TimelineReactionTrack.SampleOf(new TimelineReactionClip { PhysicsWeight = 0.7f, HitImpulseWeight = 0.5f, TriggerRagdoll = true }, 0.5f);
+            TimelineReactionKind.Apply(r0, ref reactState);
+            Assert.That(reactState.Active, Is.True);
+            Assert.That(reactState.TriggerRagdoll, Is.True);
+            Assert.That(reactState.PhysicsWeight, Is.EqualTo(0.7f).Within(1e-4f));
+
+            var markerState = new TimelineActionMarkerState();
+            TimelineActionMarkerKind.Apply(new TimelineActionEvent { EventId = 99u, TagMask = 1u, ScalarValue = 0.5f, Valid = false }, ref markerState);
+            Assert.That(markerState.FiredCount, Is.EqualTo(0u));
+            TimelineActionMarkerKind.Apply(new TimelineActionEvent { EventId = 42u, TagMask = 7u, ScalarValue = 1.25f, Valid = true }, ref markerState);
+            Assert.That(markerState.LastEventId, Is.EqualTo(42u));
+            Assert.That(markerState.FiredCount, Is.EqualTo(1u));
+        }
     }
 }

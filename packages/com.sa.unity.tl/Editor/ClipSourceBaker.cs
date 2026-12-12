@@ -52,7 +52,7 @@ namespace SA.Tl.Editor
                 var property = serialized.GetIterator();
                 while (property.Next(true))
                 {
-                    if (property.name != nameof(PlayClip.Clip)
+                    if ((property.name != nameof(PlayClip.Clip) && property.type != nameof(AnimationClipRef))
                         || property.FindPropertyRelative(nameof(AnimationClipRef.AssetX)) == null
                         || property.FindPropertyRelative(nameof(AnimationClipRef.Loops)) == null)
                         continue;
