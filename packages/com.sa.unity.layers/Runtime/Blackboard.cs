@@ -120,6 +120,9 @@ namespace SA.Layers
         public byte PreserveVerticalOffset;
         public float PreviousPhase;
         public float PreviousStepAdvance;
+        public uint LastTimelineClipPlayed;
+        public uint LastLayeredSlotPlayed;
+        public uint LastScrubAppliedVersion;
         public byte Initialized;
     }
 }

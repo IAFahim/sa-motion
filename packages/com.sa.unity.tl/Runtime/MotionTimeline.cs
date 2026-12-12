@@ -165,7 +165,8 @@ namespace SA.Tl
         public uint Version;
         public uint ConsumedVersion;
         public bool OwnsRagdollStrength;
-        public float SavedRagdollStrength;
+        public float BaseRagdollStrength;
+        public float LastAppliedRagdollStrength;
 
         public bool TryConsume()
         {
@@ -175,24 +176,51 @@ namespace SA.Tl
             return true;
         }
 
-        public float CaptureRagdollStrength(float currentStrength)
+        public float ApplyRagdollPhysicsWeight(float currentStrength, float maxStrength, float physicsWeight)
         {
             if (!OwnsRagdollStrength)
             {
-                SavedRagdollStrength = currentStrength;
+                BaseRagdollStrength = math.max(0f, currentStrength);
                 OwnsRagdollStrength = true;
             }
-            return SavedRagdollStrength;
+            else if (currentStrength <= 0f && LastAppliedRagdollStrength > 0f)
+            {
+                BaseRagdollStrength = 0f;
+            }
+            else
+            {
+                var delta = currentStrength - LastAppliedRagdollStrength;
+                var nextBase = math.max(0f, BaseRagdollStrength + delta);
+                if (maxStrength > 0f)
+                    nextBase = math.min(maxStrength, nextBase);
+                BaseRagdollStrength = nextBase;
+            }
+            var applied = BaseRagdollStrength * (1f - math.saturate(physicsWeight));
+            LastAppliedRagdollStrength = applied;
+            return applied;
         }
 
-        public bool TryReleaseRagdollStrength(out float savedStrength)
+        public bool TryReleaseRagdollStrength(float currentStrength, float maxStrength, out float restoredStrength)
         {
             if (!OwnsRagdollStrength)
             {
-                savedStrength = 0f;
+                restoredStrength = currentStrength;
                 return false;
             }
-            savedStrength = SavedRagdollStrength;
+            if (currentStrength <= 0f && LastAppliedRagdollStrength > 0f)
+            {
+                restoredStrength = 0f;
+            }
+            else
+            {
+                var delta = currentStrength - LastAppliedRagdollStrength;
+                var nextBase = math.max(0f, BaseRagdollStrength + delta);
+                if (maxStrength > 0f)
+                    nextBase = math.min(maxStrength, nextBase);
+                restoredStrength = nextBase;
+            }
+            BaseRagdollStrength = 0f;
+            LastAppliedRagdollStrength = 0f;
             OwnsRagdollStrength = false;
             return true;
         }
@@ -200,6 +228,8 @@ namespace SA.Tl
         public void ClearRagdollStrengthOwnership()
         {
             OwnsRagdollStrength = false;
+            BaseRagdollStrength = 0f;
+            LastAppliedRagdollStrength = 0f;
         }
     }
 

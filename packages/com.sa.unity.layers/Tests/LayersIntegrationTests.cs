@@ -1278,5 +1278,252 @@ namespace SA.Layers.Tests
                 DisposeAssets(skeleton, clips, masks, skin);
             }
         }
+
+        [Test]
+        public void TimelinePlayClipAndLayeredRestartDoNotCompleteMotionWarp()
+        {
+            BuildSharedRigAndClips(4, 1, 1, out var skeleton, out var clips, out var masks, out var skin);
+            using var world = new World("SA.Layers.Tests.TimelineRestartWarp");
+            try
+            {
+                var manager = world.EntityManager;
+                var tlClipSys = world.CreateSystem<TimelineClipSystem>();
+                var warpSys = world.CreateSystem<MotionWarpSystem>();
+                var watchClip = Names.ClipAt(clips, 0);
+                var clipRef = new AnimationClipRef { AssetX = 7, AssetY = 8, AssetZ = 9, AssetW = 10, LocalId = 101, Loops = true };
+                var clipSrc = new ClipSource { AssetX = 7, AssetY = 8, AssetZ = 9, AssetW = 10, LocalId = 101, Loop = true, HasLoopMetadata = true };
+
+                var entity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget), typeof(TimelineClip));
+                manager.SetComponentData(entity, LocalTransform.Identity);
+                manager.SetComponentData(entity, new TimelineClip { Clip = clipRef, BlendSeconds = 0f, Loop = true, Requests = 0u, Played = 0u });
+                var clipBuf = manager.AddBuffer<ClipAsset>(entity);
+                foreach (var c in clips) clipBuf.Add(c);
+                var srcBuf = manager.AddBuffer<ClipSource>(entity);
+                srcBuf.Add(clipSrc);
+                manager.SetComponentData(entity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 0f),
+                    TargetRotation = quaternion.identity,
+                    WatchLayer = 0,
+                    WatchClip = watchClip,
+                    StartPhase = 0.8f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 0
+                });
+                var states = manager.AddBuffer<ClipState>(entity);
+                states.Add(new ClipState { Clip = watchClip, Layer = 0, Wrap = global::SA.Wrap.Loop, Phase = 0.99f, Weight = 1f, Fade = 1f, Speed = 1f });
+
+                world.SetTime(new TimeData(0.01f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var tl = manager.GetComponentData<TimelineClip>(entity);
+                tl.Requests = 1u;
+                manager.SetComponentData(entity, tl);
+
+                world.SetTime(new TimeData(0.02f, 0.01f));
+                tlClipSys.Update(world.Unmanaged);
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                Assert.That(manager.GetBuffer<ClipState>(entity)[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+                Assert.That(manager.GetComponentData<LocalTransform>(entity).Position.x, Is.EqualTo(0f).Within(1e-5f));
+
+                var wrapStates = manager.GetBuffer<ClipState>(entity);
+                var ws = wrapStates[0];
+                ws.Phase = 0.99f;
+                wrapStates[0] = ws;
+                var warpTarget = manager.GetComponentData<MotionWarpTarget>(entity);
+                warpTarget.Initialized = 0;
+                manager.SetComponentData(entity, warpTarget);
+
+                world.SetTime(new TimeData(0.03f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                wrapStates = manager.GetBuffer<ClipState>(entity);
+                var clipSpan = manager.GetBuffer<ClipAsset>(entity).AsNativeArray().AsReadOnlySpan();
+                Playback.Step(ref wrapStates, clipSpan, 0.01f);
+                Assert.That(wrapStates[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+
+                world.SetTime(new TimeData(0.04f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+                Assert.That(manager.GetComponentData<LocalTransform>(entity).Position.x, Is.EqualTo(2f).Within(1e-3f));
+
+                manager.SetComponentEnabled<MotionWarpTarget>(entity, false);
+
+                var layeredEntity = manager.CreateEntity(typeof(LocalTransform), typeof(MotionWarpTarget), typeof(TimelineLayeredClip));
+                manager.SetComponentData(layeredEntity, LocalTransform.Identity);
+                manager.SetComponentData(layeredEntity, new TimelineLayeredClip());
+                var lClips = manager.AddBuffer<ClipAsset>(layeredEntity);
+                foreach (var c in clips) lClips.Add(c);
+                var lSrcs = manager.AddBuffer<ClipSource>(layeredEntity);
+                lSrcs.Add(clipSrc);
+                var lMasks = manager.AddBuffer<MaskAsset>(layeredEntity);
+                foreach (var m in masks) lMasks.Add(m);
+                manager.SetComponentData(layeredEntity, new MotionWarpTarget
+                {
+                    TargetPosition = new float3(2f, 0f, 0f),
+                    TargetRotation = quaternion.identity,
+                    WatchLayer = 1,
+                    WatchClip = watchClip,
+                    StartPhase = 0.8f,
+                    EndPhase = 1.0f,
+                    WarpTranslation = 1,
+                    WarpRotation = 0
+                });
+                var lStates = manager.AddBuffer<ClipState>(layeredEntity);
+                lStates.Add(new ClipState { Clip = watchClip, Layer = 1, Wrap = global::SA.Wrap.Loop, Phase = 0.99f, Weight = 1f, Fade = 1f, Speed = 1f });
+
+                world.SetTime(new TimeData(0.05f, 0.01f));
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                var layered = manager.GetComponentData<TimelineLayeredClip>(layeredEntity);
+                LayeredPlayKind.Apply(LayeredClipTrack.PlayRequestOf(new LayeredClip
+                {
+                    Clip = clipRef,
+                    Layer = 1,
+                    MaskMode = LayerMaskMode.FullBody,
+                    Weight = 1f,
+                    BlendSeconds = 0f,
+                    Speed = 1f,
+                    End = ClipEnd.Loop,
+                    Synced = false
+                }, true), ref layered);
+                manager.SetComponentData(layeredEntity, layered);
+
+                world.SetTime(new TimeData(0.06f, 0.01f));
+                tlClipSys.Update(world.Unmanaged);
+                warpSys.Update(world.Unmanaged);
+                manager.CompleteAllTrackedJobs();
+
+                Assert.That(manager.GetBuffer<ClipState>(layeredEntity)[0].Phase, Is.EqualTo(0f).Within(1e-4f));
+                Assert.That(manager.GetComponentData<LocalTransform>(layeredEntity).Position.x, Is.EqualTo(0f).Within(1e-5f));
+            }
+            finally
+            {
+                DisposeAssets(skeleton, clips, masks, skin);
+            }
+        }
+
+        [Test]
+        public void PhysicsWeightClipReconcilesInterveningGameplayStrengthLossAndRespectsZeroStrength()
+        {
+            using var world = new World("SA.Layers.Tests.PhysicsStrengthReconcile");
+            var manager = world.EntityManager;
+            var bridge = world.CreateSystem<PostAnimBridgeSystem>();
+
+            var entityA = manager.CreateEntity(typeof(LocalTransform), typeof(MotionBlackboard), typeof(TimelineReactionState), typeof(Ragdoll));
+            manager.SetComponentData(entityA, LocalTransform.Identity);
+            manager.SetComponentData(entityA, MotionBlackboard.Default);
+            manager.SetComponentData(entityA, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 85f, Spawned = 1 });
+            manager.SetComponentData(entityA, new TimelineReactionState { PhysicsWeight = 0.5f, Active = true, Version = 1 });
+
+            world.SetTime(new TimeData(0.016f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityA).Strength, Is.EqualTo(42.5f).Within(1e-4f));
+
+            var ragdollA = manager.GetComponentData<Ragdoll>(entityA);
+            ragdollA.Strength = 32.5f;
+            manager.SetComponentData(entityA, ragdollA);
+
+            var rsExitA = manager.GetComponentData<TimelineReactionState>(entityA);
+            rsExitA.Active = false;
+            rsExitA.PhysicsWeight = 0f;
+            rsExitA.Version++;
+            manager.SetComponentData(entityA, rsExitA);
+
+            world.SetTime(new TimeData(0.032f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityA).Strength, Is.EqualTo(75f).Within(1e-4f));
+
+            var entityB = manager.CreateEntity(typeof(LocalTransform), typeof(MotionBlackboard), typeof(TimelineReactionState), typeof(Ragdoll));
+            manager.SetComponentData(entityB, LocalTransform.Identity);
+            manager.SetComponentData(entityB, MotionBlackboard.Default);
+            manager.SetComponentData(entityB, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 85f, Spawned = 1 });
+            manager.SetComponentData(entityB, new TimelineReactionState { PhysicsWeight = 0.5f, Active = true, Version = 1 });
+
+            world.SetTime(new TimeData(0.048f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityB).Strength, Is.EqualTo(42.5f).Within(1e-4f));
+
+            var ragdollB = manager.GetComponentData<Ragdoll>(entityB);
+            ragdollB.Strength = 32.5f;
+            manager.SetComponentData(entityB, ragdollB);
+
+            var rsContB = manager.GetComponentData<TimelineReactionState>(entityB);
+            rsContB.Version++;
+            manager.SetComponentData(entityB, rsContB);
+
+            world.SetTime(new TimeData(0.064f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityB).Strength, Is.EqualTo(37.5f).Within(1e-4f));
+
+            var rsExitB = manager.GetComponentData<TimelineReactionState>(entityB);
+            rsExitB.Active = false;
+            rsExitB.PhysicsWeight = 0f;
+            rsExitB.Version++;
+            manager.SetComponentData(entityB, rsExitB);
+
+            world.SetTime(new TimeData(0.080f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityB).Strength, Is.EqualTo(75f).Within(1e-4f));
+
+            var entityC = manager.CreateEntity(typeof(LocalTransform), typeof(MotionBlackboard), typeof(TimelineReactionState), typeof(Ragdoll));
+            manager.SetComponentData(entityC, LocalTransform.Identity);
+            manager.SetComponentData(entityC, MotionBlackboard.Default);
+            manager.SetComponentData(entityC, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 85f, Spawned = 1 });
+            manager.SetComponentData(entityC, new TimelineReactionState { PhysicsWeight = 0.5f, Active = true, Version = 1 });
+
+            world.SetTime(new TimeData(0.096f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityC).Strength, Is.EqualTo(42.5f).Within(1e-4f));
+
+            var ragdollC = manager.GetComponentData<Ragdoll>(entityC);
+            ragdollC.Strength = 0f;
+            manager.SetComponentData(entityC, ragdollC);
+
+            var rsExitC = manager.GetComponentData<TimelineReactionState>(entityC);
+            rsExitC.Active = false;
+            rsExitC.PhysicsWeight = 0f;
+            rsExitC.Version++;
+            manager.SetComponentData(entityC, rsExitC);
+
+            world.SetTime(new TimeData(0.112f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityC).Strength, Is.EqualTo(0f).Within(1e-5f));
+
+            var entityZero = manager.CreateEntity(typeof(LocalTransform), typeof(MotionBlackboard), typeof(TimelineReactionState), typeof(Ragdoll));
+            manager.SetComponentData(entityZero, LocalTransform.Identity);
+            manager.SetComponentData(entityZero, MotionBlackboard.Default);
+            manager.SetComponentData(entityZero, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 0f, Spawned = 1 });
+            manager.SetComponentData(entityZero, new TimelineReactionState { PhysicsWeight = 0.5f, Active = true, Version = 1 });
+
+            world.SetTime(new TimeData(0.128f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityZero).Strength, Is.EqualTo(0f).Within(1e-5f));
+
+            var rsExitZero = manager.GetComponentData<TimelineReactionState>(entityZero);
+            rsExitZero.Active = false;
+            rsExitZero.PhysicsWeight = 0f;
+            rsExitZero.Version++;
+            manager.SetComponentData(entityZero, rsExitZero);
+
+            world.SetTime(new TimeData(0.144f, 1f / 60f));
+            bridge.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.That(manager.GetComponentData<Ragdoll>(entityZero).Strength, Is.EqualTo(0f).Within(1e-5f));
+        }
     }
 }
