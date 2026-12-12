@@ -81,6 +81,8 @@ namespace SA.Tl
         public bool UseSourceLoop;
         public uint Requests;
         public uint Played;
+        public uint AppliedRestarts;
+        public ushort AppliedClipIndex;
     }
 
     [InternalBufferCapacity(0)]

@@ -16,6 +16,7 @@
     "noEngineReferences": false,
     "overrideReferences": true,
     "precompiledReferences": [
-        "SA.Motion.dll"
+        "SA.Motion.dll",
+        "SA.Animation.dll"
     ]
 }
