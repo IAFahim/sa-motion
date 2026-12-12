@@ -15,12 +15,14 @@ namespace SA.Layers
     {
         ComponentLookup<Ragdoll> ragdollLookup;
         BufferLookup<MaskAsset> maskLookup;
+        ComponentLookup<MotionWarpTarget> warpLookup;
 
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
             ragdollLookup = state.GetComponentLookup<Ragdoll>(true);
             maskLookup = state.GetBufferLookup<MaskAsset>(true);
+            warpLookup = state.GetComponentLookup<MotionWarpTarget>(false);
         }
 
         [BurstCompile]
@@ -28,17 +30,20 @@ namespace SA.Layers
         {
             ragdollLookup.Update(ref state);
             maskLookup.Update(ref state);
+            warpLookup.Update(ref state);
 
             var handle = new InertializedLayerJob
             {
                 RagdollLookup = ragdollLookup,
-                MaskLookup = maskLookup
+                MaskLookup = maskLookup,
+                WarpLookup = warpLookup
             }.ScheduleParallel(state.Dependency);
 
             state.Dependency = new CrossFadeLayerJob
             {
                 RagdollLookup = ragdollLookup,
-                MaskLookup = maskLookup
+                MaskLookup = maskLookup,
+                WarpLookup = warpLookup
             }.ScheduleParallel(handle);
         }
 
@@ -48,6 +53,7 @@ namespace SA.Layers
         {
             [ReadOnly] public ComponentLookup<Ragdoll> RagdollLookup;
             [ReadOnly] public BufferLookup<MaskAsset> MaskLookup;
+            [NativeDisableParallelForRestriction] public ComponentLookup<MotionWarpTarget> WarpLookup;
 
             void Execute(
                 Entity entity,
@@ -62,7 +68,7 @@ namespace SA.Layers
                     return;
                 var ragdollActive = IsRagdollActive(entity, board, RagdollLookup);
                 MaskLookup.TryGetBuffer(entity, out var masks);
-                ApplyCommands(ref board, clips, ref commands, masks, ragdollActive, ref states, ref intents, true);
+                ApplyCommands(entity, ref board, clips, ref commands, masks, ragdollActive, ref states, ref intents, true, ref WarpLookup);
             }
         }
 
@@ -72,6 +78,7 @@ namespace SA.Layers
         {
             [ReadOnly] public ComponentLookup<Ragdoll> RagdollLookup;
             [ReadOnly] public BufferLookup<MaskAsset> MaskLookup;
+            [NativeDisableParallelForRestriction] public ComponentLookup<MotionWarpTarget> WarpLookup;
 
             void Execute(
                 Entity entity,
@@ -86,7 +93,7 @@ namespace SA.Layers
                 var ragdollActive = IsRagdollActive(entity, board, RagdollLookup);
                 MaskLookup.TryGetBuffer(entity, out var masks);
                 DynamicBuffer<TransitionIntent> empty = default;
-                ApplyCommands(ref board, clips, ref commands, masks, ragdollActive, ref states, ref empty, false);
+                ApplyCommands(entity, ref board, clips, ref commands, masks, ragdollActive, ref states, ref empty, false, ref WarpLookup);
             }
         }
 
@@ -101,6 +108,7 @@ namespace SA.Layers
         }
 
         static void ApplyCommands(
+            Entity entity,
             ref MotionBlackboard board,
             in DynamicBuffer<ClipAsset> clips,
             ref DynamicBuffer<LayerCommand> commands,
@@ -108,7 +116,8 @@ namespace SA.Layers
             bool ragdollActive,
             ref DynamicBuffer<ClipState> states,
             ref DynamicBuffer<TransitionIntent> intents,
-            bool hasInertial)
+            bool hasInertial,
+            ref ComponentLookup<MotionWarpTarget> warpLookup)
         {
             if (commands.Length == 0)
                 return;
@@ -173,6 +182,7 @@ namespace SA.Layers
                         states[existingIdx] = seeking;
                         cmd.AppliedToken = cmd.CommandToken;
                         commands[i] = cmd;
+                        SyncWarpOnSeek(entity, layer, cmd.Clip, seeking.Phase, seeking.Wrap, ref warpLookup);
                     }
                     else
                     {
@@ -230,8 +240,23 @@ namespace SA.Layers
                         commands[i] = cmd;
                     }
                     states[idx] = st;
+                    if (needsSeek || cmd.Synced == 0)
+                        SyncWarpOnSeek(entity, layer, cmd.Clip, st.Phase, st.Wrap, ref warpLookup);
                 }
             }
+        }
+
+        static void SyncWarpOnSeek(Entity entity, byte layer, ClipId clip, float phase, global::SA.Wrap wrap, ref ComponentLookup<MotionWarpTarget> warpLookup)
+        {
+            if (!warpLookup.HasComponent(entity))
+                return;
+            var warp = warpLookup[entity];
+            if (warp.WatchLayer != layer || warp.WatchClip.Index != clip.Index)
+                return;
+            warp.PreviousPhase = Sampling.Shape(phase, wrap);
+            warp.PreviousStepAdvance = 0f;
+            warp.Initialized = 1;
+            warpLookup[entity] = warp;
         }
 
         static MaskId ResolveMask(in DynamicBuffer<MaskAsset> masks, LayerMaskMode mode) =>

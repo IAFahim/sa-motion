@@ -303,13 +303,15 @@ namespace SA.Tl.Tests
             return builder.CreateBlobAssetReference<BoneMask>(Allocator.Persistent);
         }
 
-        static unsafe byte[] SerializeClip(LayeredClip clip)
+        static unsafe byte[] SerializeStruct<T>(T value) where T : unmanaged
         {
-            var bytes = new byte[UnsafeUtility.SizeOf<LayeredClip>()];
+            var bytes = new byte[UnsafeUtility.SizeOf<T>()];
             fixed (byte* ptr = bytes)
-                UnsafeUtility.CopyStructureToPtr(ref clip, ptr);
+                UnsafeUtility.CopyStructureToPtr(ref value, ptr);
             return bytes;
         }
+
+        static unsafe byte[] SerializeClip(LayeredClip clip) => SerializeStruct(clip);
 
         [Test]
         public void LayeredMaskResolvesByNameAndWarnsWhenMissing()
@@ -739,6 +741,136 @@ namespace SA.Tl.Tests
                 if (rig.IsCreated) rig.Dispose();
                 if (holdClip.IsCreated) holdClip.Dispose();
                 if (mask.IsCreated) mask.Dispose();
+            }
+        }
+
+        [Test]
+        public void BakedTimelineReactionAndLookAtClearOnIdleAndKeepOverlappingClips()
+        {
+            var manager = world.EntityManager;
+            var library = new TlLibrary(LibrarySettings.Default);
+            var blobs = new List<BlobAssetReference<TlTimelineBlob>>();
+            try
+            {
+                var catalog = LibraryBake.Kinds(new[] { typeof(TimelineReactionKind).Assembly });
+                var manifest = LibraryBake.Manifest(Array.Empty<string>(), Array.Empty<string>(), 60);
+                var tl = new TypedTimeline { Name = "reaction_idle", Duration = 14, Loops = false };
+
+                var reactTrackA = new TypedTrack { Type = typeof(TlNoSettings<TimelineReactionClip>) };
+                reactTrackA.Clips.Add(new TypedClip
+                {
+                    Type = typeof(TimelineReactionClip),
+                    Start = 0,
+                    End = 6,
+                    Data = SerializeStruct(new TimelineReactionClip { PhysicsWeight = 0.7f, HitImpulseWeight = 0.6f, TriggerRagdoll = false })
+                });
+
+                var reactTrackB = new TypedTrack { Type = typeof(TlNoSettings<TimelineReactionClip>) };
+                reactTrackB.Clips.Add(new TypedClip
+                {
+                    Type = typeof(TimelineReactionClip),
+                    Start = 3,
+                    End = 10,
+                    Data = SerializeStruct(new TimelineReactionClip { PhysicsWeight = 0f, HitImpulseWeight = 0.4f, TriggerRagdoll = false })
+                });
+
+                var lookTrack = new TypedTrack { Type = typeof(TlNoSettings<TimelineLookAtClip>) };
+                lookTrack.Clips.Add(new TypedClip
+                {
+                    Type = typeof(TimelineLookAtClip),
+                    Start = 0,
+                    End = 6,
+                    Data = SerializeStruct(new TimelineLookAtClip { TargetLocalOffset = new Unity.Mathematics.float3(0f, 1.5f, 3f), Weight = 0.8f, MaxRadians = 1.1f })
+                });
+
+                tl.Tracks.Add(reactTrackA);
+                tl.Tracks.Add(reactTrackB);
+                tl.Tracks.Add(lookTrack);
+
+                var tlb = LibraryBake.BakeTyped(tl, manifest);
+                var blob = TlTimelineBlobs.Create(new Hash128(2, 0, 0, 1), 60, tl.Name, tlb,
+                    LibraryBake.KindPayload(tl.Name, tlb, catalog), null, null, null);
+                blobs.Add(blob);
+                var errors = new List<string>();
+                Assert.That(library.Add(blobs, errors), Is.True, string.Join("\n", errors));
+
+                var published = library.Publish(manager);
+                var reach = world.CreateSystem<TlKindReachSystem>();
+                var tlTick = world.CreateSystem<TimelineKindTickSystem>();
+                var apply = world.CreateSystem<TlKindSystem<TlAuto_SA_Tl_Jobs>>();
+
+                var types = new List<ComponentType>
+                {
+                    typeof(global::Tl.Unity.Playback),
+                    typeof(TimelineRequest),
+                    typeof(TimelinePlaying),
+                    typeof(TimelineReactionState),
+                    typeof(TimelineLookAtState)
+                };
+                foreach (var t in TimelineReactionKindKind.Types)
+                    if (!types.Contains(t))
+                        types.Add(t);
+                foreach (var t in TimelineLookAtKindKind.Types)
+                    if (!types.Contains(t))
+                        types.Add(t);
+
+                var entity = manager.CreateEntity(types.ToArray());
+                manager.SetComponentEnabled<TimelinePlaying>(entity, false);
+                TimelineReactionKindKind.Init(manager, entity);
+                TimelineLookAtKindKind.Init(manager, entity);
+
+                manager.GetBuffer<TimelineRequest>(entity).Add(TimelineRequest.Start(0, 1, 0));
+
+                void StepAll()
+                {
+                    manager.SetComponentData(published, new TimelineStep { Forward = true });
+                    reach.Update(world.Unmanaged);
+                    tlTick.Update(world.Unmanaged);
+                    apply.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+                }
+
+                for (var tick = 0; tick <= 2; tick++)
+                    StepAll();
+                var rs = manager.GetComponentData<TimelineReactionState>(entity);
+                var ls = manager.GetComponentData<TimelineLookAtState>(entity);
+                Assert.That(rs.Active, Is.True);
+                Assert.That(rs.PhysicsWeight, Is.EqualTo(0.7f).Within(1e-4f));
+                Assert.That(rs.HitImpulseWeight, Is.EqualTo(0.6f).Within(1e-4f));
+                Assert.That(ls.Active, Is.True);
+                Assert.That(ls.Weight, Is.EqualTo(0.8f).Within(1e-4f));
+
+                for (var tick = 3; tick <= 7; tick++)
+                    StepAll();
+                rs = manager.GetComponentData<TimelineReactionState>(entity);
+                ls = manager.GetComponentData<TimelineLookAtState>(entity);
+                Assert.That(ls.Active, Is.False);
+                Assert.That(ls.Weight, Is.EqualTo(0f));
+                Assert.That(rs.Active, Is.True);
+                Assert.That(rs.PhysicsWeight, Is.EqualTo(0f));
+                Assert.That(rs.HitImpulseWeight, Is.EqualTo(0.4f).Within(1e-4f));
+
+                for (var tick = 8; tick <= 11; tick++)
+                    StepAll();
+                rs = manager.GetComponentData<TimelineReactionState>(entity);
+                Assert.That(rs.Active, Is.False);
+                Assert.That(rs.PhysicsWeight, Is.EqualTo(0f));
+                Assert.That(rs.HitImpulseWeight, Is.EqualTo(0f));
+                Assert.That(rs.TriggerRagdoll, Is.False);
+                var idleReactVer = rs.Version;
+                var idleLookVer = ls.Version;
+
+                StepAll();
+                Assert.That(manager.GetComponentData<TimelineReactionState>(entity).Version, Is.EqualTo(idleReactVer));
+                Assert.That(manager.GetComponentData<TimelineLookAtState>(entity).Version, Is.EqualTo(idleLookVer));
+            }
+            finally
+            {
+                world.EntityManager.CompleteAllTrackedJobs();
+                foreach (var b in blobs)
+                    if (b.IsCreated)
+                        b.Dispose();
+                library.Dispose();
             }
         }
     }

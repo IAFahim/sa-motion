@@ -119,6 +119,7 @@ namespace SA.Layers
         public byte WarpRotation;
         public byte PreserveVerticalOffset;
         public float PreviousPhase;
+        public float PreviousStepAdvance;
         public byte Initialized;
     }
 }

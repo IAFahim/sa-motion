@@ -11,6 +11,8 @@
     "SA.Tl",
     "Tl.Core",
     "Tl.Unity",
+    "Tl.Unity.Bake",
+    "Tl.Unity.Editor",
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Entities",

@@ -60,6 +60,15 @@ namespace SA.Tl
             state.Active = value.Weight > 1e-4f;
             state.Version++;
         }
+
+        public static void Idle(ref TimelineLookAtState state)
+        {
+            if (!state.Active && state.Weight == 0f)
+                return;
+            state.Weight = 0f;
+            state.Active = false;
+            state.Version++;
+        }
     }
 
     [TlState]
@@ -133,6 +142,17 @@ namespace SA.Tl
             state.Active = value.TriggerRagdoll || value.PhysicsWeight > 1e-4f || value.HitImpulseWeight > 1e-4f;
             state.Version++;
         }
+
+        public static void Idle(ref TimelineReactionState state)
+        {
+            if (!state.Active && state.PhysicsWeight == 0f && state.HitImpulseWeight == 0f && !state.TriggerRagdoll)
+                return;
+            state.PhysicsWeight = 0f;
+            state.HitImpulseWeight = 0f;
+            state.TriggerRagdoll = false;
+            state.Active = false;
+            state.Version++;
+        }
     }
 
     [TlState]
@@ -144,6 +164,8 @@ namespace SA.Tl
         public bool Active;
         public uint Version;
         public uint ConsumedVersion;
+        public bool OwnsRagdollStrength;
+        public float SavedRagdollStrength;
 
         public bool TryConsume()
         {
@@ -151,6 +173,33 @@ namespace SA.Tl
                 return false;
             ConsumedVersion = Version;
             return true;
+        }
+
+        public float CaptureRagdollStrength(float currentStrength)
+        {
+            if (!OwnsRagdollStrength)
+            {
+                SavedRagdollStrength = currentStrength;
+                OwnsRagdollStrength = true;
+            }
+            return SavedRagdollStrength;
+        }
+
+        public bool TryReleaseRagdollStrength(out float savedStrength)
+        {
+            if (!OwnsRagdollStrength)
+            {
+                savedStrength = 0f;
+                return false;
+            }
+            savedStrength = SavedRagdollStrength;
+            OwnsRagdollStrength = false;
+            return true;
+        }
+
+        public void ClearRagdollStrengthOwnership()
+        {
+            OwnsRagdollStrength = false;
         }
     }
 

@@ -1,5 +1,6 @@
 using SA.Animation;
 using SA.Motion.Numerics;
+using SA.Tl;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
@@ -17,12 +18,14 @@ namespace SA.Layers
     {
         BufferLookup<ClipAsset> clipLookup;
         ComponentLookup<TimeScale> scaleLookup;
+        ComponentLookup<TimelineScrubState> scrubLookup;
 
         [BurstCompile]
         public void OnCreate(ref SystemState state)
         {
             clipLookup = state.GetBufferLookup<ClipAsset>(true);
             scaleLookup = state.GetComponentLookup<TimeScale>(true);
+            scrubLookup = state.GetComponentLookup<TimelineScrubState>(true);
         }
 
         [BurstCompile]
@@ -30,10 +33,12 @@ namespace SA.Layers
         {
             clipLookup.Update(ref state);
             scaleLookup.Update(ref state);
+            scrubLookup.Update(ref state);
             state.Dependency = new MotionWarpJob
             {
                 ClipLookup = clipLookup,
                 ScaleLookup = scaleLookup,
+                ScrubLookup = scrubLookup,
                 DeltaTime = SystemAPI.Time.DeltaTime
             }.ScheduleParallel(state.Dependency);
         }
@@ -44,6 +49,7 @@ namespace SA.Layers
         {
             [ReadOnly] public BufferLookup<ClipAsset> ClipLookup;
             [ReadOnly] public ComponentLookup<TimeScale> ScaleLookup;
+            [ReadOnly] public ComponentLookup<TimelineScrubState> ScrubLookup;
             public float DeltaTime;
 
             void Execute(Entity entity, ref LocalTransform transform, ref MotionWarpTarget warp, in DynamicBuffer<ClipState> states)
@@ -54,10 +60,32 @@ namespace SA.Layers
 
                 var clipState = states[idx];
                 var nextPhase = Sampling.Shape(clipState.Phase, clipState.Wrap);
+                var hasAdvance = false;
+                var currentAdvance = 0f;
+                if (ClipLookup.TryGetBuffer(entity, out var clips) && DeltaTime > 0f)
+                {
+                    var clipsSpan = clips.AsNativeArray().AsReadOnlySpan();
+                    var statesSpan = states.AsNativeArray().AsReadOnlySpan();
+                    var rate = clipState.Synced
+                        ? Playback.SyncedRate(clipsSpan, statesSpan, clipState.Layer)
+                        : Playback.Rate(clipsSpan, clipState);
+                    var scale = ScaleLookup.HasComponent(entity) ? ScaleLookup[entity].Value : 1f;
+                    currentAdvance = rate * scale * DeltaTime;
+                    hasAdvance = true;
+                }
+
                 if (warp.Initialized == 0)
                 {
                     warp.PreviousPhase = nextPhase;
+                    warp.PreviousStepAdvance = hasAdvance ? currentAdvance : 0f;
                     warp.Initialized = 1;
+                    return;
+                }
+
+                if (ScrubLookup.HasComponent(entity) && ScrubLookup[entity].Scrubbing && ScrubLookup[entity].ScrubbedLayer == warp.WatchLayer)
+                {
+                    warp.PreviousPhase = nextPhase;
+                    warp.PreviousStepAdvance = 0f;
                     return;
                 }
 
@@ -75,49 +103,27 @@ namespace SA.Layers
                     PreserveVerticalOffset = warp.PreserveVerticalOffset
                 };
 
-                if (clipState.Wrap == global::SA.Wrap.Loop && nextPhase < prevPhase)
-                {
-                    var forwardWrap = false;
-                    if (clipState.Speed > 0f)
-                    {
-                        var backwardDelta = prevPhase - nextPhase;
-                        var wrapDelta = (1f - prevPhase) + nextPhase;
-                        if (wrapDelta < backwardDelta)
-                        {
-                            if (ClipLookup.TryGetBuffer(entity, out var clips) && DeltaTime > 0f)
-                            {
-                                var clipsSpan = clips.AsNativeArray().AsReadOnlySpan();
-                                var statesSpan = states.AsNativeArray().AsReadOnlySpan();
-                                var rate = clipState.Synced ? Playback.SyncedRate(clipsSpan, statesSpan, clipState.Layer) : Playback.Rate(clipsSpan, clipState);
-                                var scale = ScaleLookup.HasComponent(entity) ? math.abs(ScaleLookup[entity].Value) : 1f;
-                                var maxForward = math.min(0.5f, math.max(0f, rate * scale * DeltaTime) * 1.5f + 1e-3f);
-                                forwardWrap = rate > 0f && wrapDelta <= maxForward;
-                            }
-                            else
-                            {
-                                forwardWrap = wrapDelta < 0.25f;
-                            }
-                        }
-                    }
+                var forwardWrap = clipState.Wrap == global::SA.Wrap.Loop
+                    && ((hasAdvance && MatchesForwardWrap(prevPhase, nextPhase, currentAdvance))
+                        || MatchesForwardWrap(prevPhase, nextPhase, warp.PreviousStepAdvance));
 
-                    if (forwardWrap)
+                if (forwardWrap)
+                {
+                    var curTail = transform.Rotation.value;
+                    var tailStep = PortableMotionWarp.EvaluateStep(
+                        new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
+                        new PortableQuaternion(curTail.x, curTail.y, curTail.z, curTail.w),
+                        prevPhase,
+                        1f,
+                        window,
+                        Float3.Zero);
+                    if (tailStep.Active != 0)
                     {
-                        var curTail = transform.Rotation.value;
-                        var tailStep = PortableMotionWarp.EvaluateStep(
-                            new Float3(transform.Position.x, transform.Position.y, transform.Position.z),
-                            new PortableQuaternion(curTail.x, curTail.y, curTail.z, curTail.w),
-                            prevPhase,
-                            1f,
-                            window,
-                            Float3.Zero);
-                        if (tailStep.Active != 0)
-                        {
-                            transform.Position += new float3(tailStep.DeltaPosition.X, tailStep.DeltaPosition.Y, tailStep.DeltaPosition.Z);
-                            if (warp.WarpRotation != 0)
-                                transform.Rotation = new quaternion(tailStep.NewRotation.X, tailStep.NewRotation.Y, tailStep.NewRotation.Z, tailStep.NewRotation.W);
-                        }
-                        prevPhase = 0f;
+                        transform.Position += new float3(tailStep.DeltaPosition.X, tailStep.DeltaPosition.Y, tailStep.DeltaPosition.Z);
+                        if (warp.WarpRotation != 0)
+                            transform.Rotation = new quaternion(tailStep.NewRotation.X, tailStep.NewRotation.Y, tailStep.NewRotation.Z, tailStep.NewRotation.W);
                     }
+                    prevPhase = 0f;
                 }
 
                 if (nextPhase >= prevPhase)
@@ -140,6 +146,23 @@ namespace SA.Layers
                 }
 
                 warp.PreviousPhase = nextPhase;
+                warp.PreviousStepAdvance = hasAdvance ? currentAdvance : 0f;
+            }
+
+            static bool MatchesForwardWrap(float prevPhase, float nextPhase, float advance)
+            {
+                if (!math.isfinite(advance) || advance <= 0f)
+                    return false;
+                var total = prevPhase + advance;
+                if (total < 1f - 1e-6f)
+                    return false;
+                if (nextPhase >= prevPhase && advance < 1f - 1e-6f)
+                    return false;
+                var expected = Sampling.Shape(Sampling.Wrapped(total, global::SA.Wrap.Loop), global::SA.Wrap.Loop);
+                var err = math.abs(nextPhase - expected);
+                if (err > 0.5f)
+                    err = 1f - err;
+                return err <= 1e-4f;
             }
         }
     }

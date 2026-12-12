@@ -64,32 +64,31 @@ namespace SA.Layers
                         b.TimelineHitReactionWeight = 0f;
                         boardLookup[entity] = b;
                     }
-                    if (ragdollLookup.HasComponent(entity))
-                    {
-                        var r = ragdollLookup[entity];
-                        if (r.Mode == RagdollMode.Tracking && r.MaxStrength > 0f && r.Strength != r.MaxStrength)
-                        {
-                            r.Strength = r.MaxStrength;
-                            ragdollLookup[entity] = r;
-                        }
-                    }
+                    ReleaseOwnedRagdollStrength(ref rs, entity, ref ragdollLookup);
                     continue;
                 }
 
-                if ((rs.TriggerRagdoll || rs.PhysicsWeight > 1e-4f) && ragdollLookup.HasComponent(entity))
+                if (rs.TriggerRagdoll && ragdollLookup.HasComponent(entity))
                 {
                     var r = ragdollLookup[entity];
-                    if (rs.TriggerRagdoll)
-                    {
-                        r.Mode = RagdollMode.Limp;
-                        r.Strength = 0f;
-                    }
-                    else
-                    {
-                        var maxStr = r.MaxStrength > 0f ? r.MaxStrength : 1f;
-                        r.Strength = math.lerp(maxStr, 0f, math.saturate(rs.PhysicsWeight));
-                    }
+                    r.Mode = RagdollMode.Limp;
+                    r.Strength = 0f;
                     ragdollLookup[entity] = r;
+                    rs.ClearRagdollStrengthOwnership();
+                }
+                else if (rs.PhysicsWeight > 1e-4f && ragdollLookup.HasComponent(entity))
+                {
+                    var r = ragdollLookup[entity];
+                    var saved = rs.CaptureRagdollStrength(r.Strength);
+                    var baseStrength = saved > 0f
+                        ? saved
+                        : (r.MaxStrength > 0f ? r.MaxStrength : 1f);
+                    r.Strength = math.lerp(baseStrength, 0f, math.saturate(rs.PhysicsWeight));
+                    ragdollLookup[entity] = r;
+                }
+                else
+                {
+                    ReleaseOwnedRagdollStrength(ref rs, entity, ref ragdollLookup);
                 }
 
                 if (boardLookup.HasComponent(entity))
@@ -128,6 +127,21 @@ namespace SA.Layers
                 board.ValueRW.RequiredTags |= ms.LastTagMask;
                 if (ms.LastScalar > 0f)
                     board.ValueRW.FullBodyActionWeight = math.saturate(ms.LastScalar);
+            }
+        }
+
+        static void ReleaseOwnedRagdollStrength(ref TimelineReactionState rs, Entity entity, ref ComponentLookup<Ragdoll> ragdollLookup)
+        {
+            if (!rs.TryReleaseRagdollStrength(out var saved))
+                return;
+            if (ragdollLookup.HasComponent(entity))
+            {
+                var r = ragdollLookup[entity];
+                if (r.Mode == RagdollMode.Tracking)
+                {
+                    r.Strength = saved;
+                    ragdollLookup[entity] = r;
+                }
             }
         }
     }
