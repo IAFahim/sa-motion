@@ -7,4 +7,5 @@ public interface Probe
     double Planted();
     void AssertSolved();
     void FlipContact();
+    void AuditPelvis(IncrementalHash hash);
 }
