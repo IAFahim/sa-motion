@@ -75,6 +75,18 @@ public sealed class Population : Probe
         return Stopwatch.GetTimestamp() - start;
     }
 
+    public void AuditPelvis(IncrementalHash hash)
+    {
+        for (int i = 0; i < rigs.Length; ++i)
+        {
+            int j = i * legs;
+            var shift = LegRig.Step(Parameters, 1, 1, ref rigs[i], states.AsSpan(j, legs), inputs.AsSpan(j, legs),
+                shapes.AsSpan(j, legs), Float3.Zero, Up, Forward, 1f / 60f, poses.AsSpan(j, legs));
+            if (!shift.IsFinite) throw new InvalidOperationException($"Invalid pelvis shift for rig {i}.");
+            hash.AppendData(MemoryMarshal.AsBytes(new ReadOnlySpan<Float3>(in shift)));
+        }
+    }
+
     public void AssertSolved()
     {
         for (int i = 0; i < poses.Length; i++)

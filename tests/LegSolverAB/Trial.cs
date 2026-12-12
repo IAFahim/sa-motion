@@ -35,6 +35,9 @@ class Trial
         using var hb = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         if (audit)
         {
+            var pelvisA = New("reference"); var pelvisB = New(variant);
+            Span<byte> shiftA = stackalloc byte[SHA256.HashSizeInBytes];
+            Span<byte> shiftB = stackalloc byte[SHA256.HashSizeInBytes];
             for (int f = 0; f < 180; ++f)
             {
                 a.Drive(f); b.Drive(f); a.Solve(); b.Solve();
@@ -42,6 +45,11 @@ class Trial
                 a.Hash(ha); b.Hash(hb);
                 if (!ha.GetHashAndReset().SequenceEqual(hb.GetHashAndReset()))
                     throw new InvalidDataException($"State mismatch: {variant}, legs={legs}, terrain={terrain}, frame={f}.");
+                pelvisA.Drive(f); pelvisB.Drive(f);
+                pelvisA.AuditPelvis(ha); pelvisB.AuditPelvis(hb);
+                ha.GetHashAndReset(shiftA); hb.GetHashAndReset(shiftB);
+                if (!shiftA.SequenceEqual(shiftB))
+                    throw new InvalidDataException($"Pelvis return mismatch: {variant}, legs={legs}, terrain={terrain}, frame={f}.");
             }
             if (variant == "control")
             {
