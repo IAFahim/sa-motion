@@ -72,14 +72,46 @@ namespace SA.Layers
                 var rightKneeBone = rigBlob.Bones[bones.RightFootBone].Parent;
                 var forwardPole = math.mul(transform.Rotation, new float3(0f, 0f, 0.5f));
                 var leftPoleWorld = (uint)leftKneeBone < (uint)rigBlob.Bones.Length
-                    ? transform.TransformPoint(MotionPoseSampler.SampleLiveObjectPose(ref rigBlob, clipSpan, maskSpan, stateSpan, leftKneeBone).c3) + forwardPole
+                    ? ComputeLegPoleWorld(ref rigBlob, transform, clipSpan, maskSpan, stateSpan, rigBlob.Bones[leftKneeBone].Parent, leftKneeBone, leftWorld, forwardPole)
                     : leftWorld + math.mul(transform.Rotation, new float3(0f, 0.35f, 0.5f));
                 var rightPoleWorld = (uint)rightKneeBone < (uint)rigBlob.Bones.Length
-                    ? transform.TransformPoint(MotionPoseSampler.SampleLiveObjectPose(ref rigBlob, clipSpan, maskSpan, stateSpan, rightKneeBone).c3) + forwardPole
+                    ? ComputeLegPoleWorld(ref rigBlob, transform, clipSpan, maskSpan, stateSpan, rigBlob.Bones[rightKneeBone].Parent, rightKneeBone, rightWorld, forwardPole)
                     : rightWorld + math.mul(transform.Rotation, new float3(0f, 0.35f, 0.5f));
 
-                ApplyConstraint(ref constraints, cfg.LeftFootConstraintIndex, leftTarget, leftPoleWorld, lockState.LeftAnchor.LockWeight);
-                ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, rightTarget, rightPoleWorld, lockState.RightAnchor.LockWeight);
+                var leftIkWeight = lockState.LeftAnchor.LockWeight > 1e-4f ? 1f : 0f;
+                var rightIkWeight = lockState.RightAnchor.LockWeight > 1e-4f ? 1f : 0f;
+                ApplyConstraint(ref constraints, cfg.LeftFootConstraintIndex, leftTarget, leftPoleWorld, leftIkWeight);
+                ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, rightTarget, rightPoleWorld, rightIkWeight);
+            }
+
+            static float3 ComputeLegPoleWorld(
+                ref RigBlob rigBlob,
+                in LocalTransform transform,
+                System.ReadOnlySpan<ClipAsset> clips,
+                System.ReadOnlySpan<MaskAsset> masks,
+                System.ReadOnlySpan<ClipState> states,
+                int hipBone,
+                int kneeBone,
+                in float3 footWorld,
+                in float3 forwardPole)
+            {
+                var kneeWorld = transform.TransformPoint(MotionPoseSampler.SampleLiveObjectPose(ref rigBlob, clips, masks, states, kneeBone).c3);
+                if ((uint)hipBone >= (uint)rigBlob.Bones.Length)
+                    return kneeWorld + forwardPole;
+
+                var hipWorld = transform.TransformPoint(MotionPoseSampler.SampleLiveObjectPose(ref rigBlob, clips, masks, states, hipBone).c3);
+                var toFoot = footWorld - hipWorld;
+                var lenSq = math.lengthsq(toFoot);
+                if (lenSq <= 1e-6f)
+                    return kneeWorld + forwardPole;
+
+                var toKnee = kneeWorld - hipWorld;
+                var perp = toKnee - toFoot * (math.dot(toKnee, toFoot) / lenSq);
+                var perpLenSq = math.lengthsq(perp);
+                if (perpLenSq <= 1e-6f)
+                    return kneeWorld + forwardPole;
+
+                return kneeWorld + perp * (0.5f * math.rsqrt(perpLenSq));
             }
 
             static void ApplyConstraint(ref DynamicBuffer<TwoBoneConstraint> constraints, int idx, in Float3 target, in float3 poleWorld, float weight)

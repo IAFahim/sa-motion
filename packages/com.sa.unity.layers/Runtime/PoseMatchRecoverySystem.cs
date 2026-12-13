@@ -264,6 +264,8 @@ namespace SA.Layers
                     board.ActiveCandidateIndex = -1;
                     board.ActiveClipTime = match.ClipTimeSeconds;
                     board.ActiveMirrored = 0;
+                    board.LeftContactWeight = 0f;
+                    board.RightContactWeight = 0f;
                     board.SearchTimer = math.max(board.SearchTimer, blend);
                 }
 

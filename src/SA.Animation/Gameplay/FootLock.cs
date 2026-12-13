@@ -70,29 +70,11 @@ namespace SA.Animation
 
             if (wantPlanted != 0)
             {
-                if (state.Locked == 0)
-                {
-                    if (state.LockWeight > 1e-4f)
-                    {
-                        var blended = Lerp3(animFootWorld, state.AnchorPos, state.LockWeight);
-                        var delta = blended - animFootWorld;
-                        var dist = delta.Length;
-                        if (dist > maxStretch && dist > 1e-6f)
-                            blended = animFootWorld + delta * (maxStretch / dist);
-                        state.AnchorPos = blended;
-                    }
-                    else
-                    {
-                        state.AnchorPos = animFootWorld;
-                    }
-                }
-                else
-                {
-                    var delta = state.AnchorPos - animFootWorld;
-                    var dist = delta.Length;
-                    if (dist > maxStretch && dist > 1e-6f)
-                        state.AnchorPos = animFootWorld + delta * (maxStretch / dist);
-                }
+                state.AnchorPos = state.Locked == 0
+                    ? (state.LockWeight > 1e-4f
+                        ? ClampToMaxStretch(animFootWorld, Lerp3(animFootWorld, state.AnchorPos, state.LockWeight), maxStretch)
+                        : animFootWorld)
+                    : ClampToMaxStretch(animFootWorld, state.AnchorPos, maxStretch);
                 state.Locked = 1;
                 state.LockWeight = 1f;
                 return state.AnchorPos;
@@ -106,11 +88,13 @@ namespace SA.Animation
                     state.LockWeight = 0f;
                     state.AnchorPos = animFootWorld;
                 }
-                return state.LockWeight > 1e-4f ? Lerp3(animFootWorld, state.AnchorPos, state.LockWeight) : animFootWorld;
+                return state.LockWeight > 1e-4f
+                    ? ClampToMaxStretch(animFootWorld, Lerp3(animFootWorld, state.AnchorPos, state.LockWeight), maxStretch)
+                    : animFootWorld;
             }
 
             var nextWeight = state.LockWeight - dt / blendSec;
-            if (nextWeight <= 0f)
+            if (nextWeight <= 1e-4f)
             {
                 state.LockWeight = 0f;
                 state.AnchorPos = animFootWorld;
@@ -118,7 +102,16 @@ namespace SA.Animation
             }
 
             state.LockWeight = nextWeight;
-            return Lerp3(animFootWorld, state.AnchorPos, state.LockWeight);
+            return ClampToMaxStretch(animFootWorld, Lerp3(animFootWorld, state.AnchorPos, state.LockWeight), maxStretch);
+        }
+
+        static Float3 ClampToMaxStretch(in Float3 animFootWorld, in Float3 candidate, float maxStretch)
+        {
+            var delta = candidate - animFootWorld;
+            var dist = delta.Length;
+            if (dist > maxStretch && dist > 1e-6f)
+                return animFootWorld + delta * (maxStretch / dist);
+            return candidate;
         }
 
         public static Float3 ClampRootOffset(in Float3 animRootPos, in Float3 simCapsulePos, float maxPlanarOffsetMeters)

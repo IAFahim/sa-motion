@@ -80,13 +80,9 @@ namespace SA.Layers
                     DeltaSeconds = DeltaTime
                 };
 
-                var horizons = new float3(0.2f, 0.4f, 0.6f);
+                var horizons = MotionDatabaseBuilder.DefaultHorizons;
                 if (DbLookup.TryGetComponent(entity, out var dbRef) && dbRef.Value.IsCreated)
-                {
-                    var h = dbRef.Value.Value.Horizons;
-                    if (math.all(math.isfinite(h)) && h.x > 0f && h.y > h.x && h.z > h.y)
-                        horizons = h;
-                }
+                    horizons = MotionDatabaseBuilder.ResolveHorizons(dbRef.Value.Value.Horizons);
 
                 Span<float> offsets = stackalloc float[3];
                 offsets[0] = horizons.x;

@@ -410,8 +410,18 @@ namespace SA.Animation.Tests
                 prevTarget = FootLockMath.UpdateAnchor(driftedFoot, 0, 1f / 60f, cfg, ref snapState);
             Assert.InRange(prevTarget.X, 0.19f, 0.21f);
             var replanted = FootLockMath.UpdateAnchor(driftedFoot, 1, 1f / 60f, cfg, ref snapState);
-            Assert.Equal(prevTarget.X, replanted.X, 3);
+            Assert.Equal(prevTarget.X, replanted.X, 4);
             Assert.Equal(1f, snapState.LockWeight, 5);
+
+            var wideState = default(FootAnchorState);
+            FootLockMath.UpdateAnchor(Float3.Zero, 1, 1f / 60f, cfg, ref wideState);
+            var wideFoot = new Float3(0.50f, 0f, 0f);
+            var widePrev = Float3.Zero;
+            for (var tick = 0; tick < 4; tick++)
+                widePrev = FootLockMath.UpdateAnchor(wideFoot, 0, 1f / 60f, cfg, ref wideState);
+            var wideReplanted = FootLockMath.UpdateAnchor(wideFoot, 1, 1f / 60f, cfg, ref wideState);
+            Assert.Equal(widePrev.X, wideReplanted.X, 4);
+            Assert.Equal(1f, wideState.LockWeight, 5);
         }
 
         [Fact]

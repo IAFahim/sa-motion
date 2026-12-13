@@ -71,6 +71,7 @@ namespace SA.Layers
                 var actualTime = board.ActiveClipTime;
                 var actualClipIdx = board.ActiveClipIndex;
                 var actualMirrored = board.ActiveMirrored;
+                var actualWrap = global::SA.Wrap.Loop;
                 var playingFound = false;
                 var clipSpan = clips.AsNativeArray().AsReadOnlySpan();
 
@@ -84,6 +85,7 @@ namespace SA.Layers
                         var activePhase = Sampling.Shape(states[playingIdx].Phase, states[playingIdx].Wrap);
                         actualTime = activePhase * activeDuration;
                         actualMirrored = states[playingIdx].Mirror ? (byte)1 : (byte)0;
+                        actualWrap = states[playingIdx].Wrap;
                         actualClipIdx = board.ActiveClipIndex;
                         playingFound = true;
                     }
@@ -108,6 +110,7 @@ namespace SA.Layers
                             var activePhase = Sampling.Shape(st.Phase, st.Wrap);
                             actualTime = activePhase * activeDuration;
                             actualMirrored = st.Mirror ? (byte)1 : (byte)0;
+                            actualWrap = st.Wrap;
                             playingFound = true;
                         }
                     }
@@ -117,6 +120,8 @@ namespace SA.Layers
                 {
                     if (hasV2 && playingFound)
                         SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
+                    else
+                        ClearContacts(ref board);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -145,6 +150,8 @@ namespace SA.Layers
                         BudgetLookup[entity] = budget;
                         if (hasV2 && playingFound)
                             SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
+                        else
+                            ClearContacts(ref board);
                         board.ActiveClipTime = actualTime;
                         return;
                     }
@@ -153,6 +160,8 @@ namespace SA.Layers
                 {
                     if (hasV2 && playingFound)
                         SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
+                    else
+                        ClearContacts(ref board);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -182,6 +191,7 @@ namespace SA.Layers
                         actualClipIdx,
                         actualTime,
                         actualMirrored,
+                        actualWrap,
                         playingFound,
                         hasBudget,
                         ref budget);
@@ -225,7 +235,7 @@ namespace SA.Layers
                     return;
                 }
 
-                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, 0, global::SA.Wrap.Loop, actualTime, out _);
+                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, 0, global::SA.Wrap.Loop, actualTime, actualWrap, out _);
             }
 
             void ExecuteV2(
@@ -242,6 +252,7 @@ namespace SA.Layers
                 int actualClipIdx,
                 float actualTime,
                 byte actualMirrored,
+                global::SA.Wrap actualWrap,
                 bool playingFound,
                 bool hasBudget,
                 ref MotionQueryBudget budget)
@@ -329,6 +340,8 @@ namespace SA.Layers
                 {
                     if (playingFound)
                         SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
+                    else
+                        ClearContacts(ref board);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -336,7 +349,7 @@ namespace SA.Layers
                 var winMirror = (byte)((result.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
                 var winWrap = (result.Flags & MotionFrameFlags.NonLooping) != 0 ? global::SA.Wrap.Clamp : global::SA.Wrap.Loop;
 
-                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, winMirror, winWrap, actualTime, out var appliedJump);
+                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, winMirror, winWrap, actualTime, actualWrap, out var appliedJump);
                 if (appliedJump)
                 {
                     board.ActiveCandidateIndex = result.CandidateIndex;
@@ -347,6 +360,17 @@ namespace SA.Layers
                 {
                     SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
                 }
+                else
+                {
+                    ClearContacts(ref board);
+                }
+            }
+
+            static void ClearContacts(ref MotionBlackboard board)
+            {
+                board.ActiveCandidateIndex = -1;
+                board.LeftContactWeight = 0f;
+                board.RightContactWeight = 0f;
             }
 
             static void SyncContactsFromActualPlayback(
@@ -357,7 +381,10 @@ namespace SA.Layers
                 byte mirrored)
             {
                 if (clipIndex < 0 || blob.FrameMeta.Length == 0)
+                {
+                    ClearContacts(ref board);
                     return;
+                }
 
                 var metaLen = blob.FrameMeta.Length;
                 var bestIdx = -1;
@@ -428,6 +455,10 @@ namespace SA.Layers
                     board.LeftContactWeight = (flags & MotionFrameFlags.LeftFootPlanted) != 0 ? 1f : 0f;
                     board.RightContactWeight = (flags & MotionFrameFlags.RightFootPlanted) != 0 ? 1f : 0f;
                 }
+                else
+                {
+                    ClearContacts(ref board);
+                }
             }
 
             static void RecordBudget(ref MotionQueryBudget budget, in MotionBlackboard board, uint reqTags, uint forbTags, int candidateIdx)
@@ -449,6 +480,7 @@ namespace SA.Layers
                 byte mirrored,
                 global::SA.Wrap wrap,
                 float actualTime,
+                global::SA.Wrap actualWrap,
                 out bool appliedJump)
             {
                 appliedJump = false;
@@ -469,6 +501,7 @@ namespace SA.Layers
                     || math.abs(clipTimeSeconds - actualTime) > 0.25f;
                 if (!jumpNeeded)
                 {
+                    SyncLocomotionWrap(ref commands, in board, clip, wrap, mirrored, actualWrap);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -507,6 +540,56 @@ namespace SA.Layers
                 };
 
                 Upsert(ref commands, entry);
+            }
+
+            static void SyncLocomotionWrap(
+                ref DynamicBuffer<LayerCommand> commands,
+                in MotionBlackboard board,
+                ClipId clip,
+                global::SA.Wrap wrap,
+                byte mirrored,
+                global::SA.Wrap actualWrap)
+            {
+                for (var i = 0; i < commands.Length; i++)
+                {
+                    var cmd = commands[i];
+                    if (cmd.Slot == AnimationLayerSlot.Locomotion
+                        && cmd.Clear == 0
+                        && cmd.Active != 0
+                        && cmd.Clip.Index == clip.Index)
+                    {
+                        if (cmd.Wrap != wrap)
+                        {
+                            cmd.Wrap = wrap;
+                            commands[i] = cmd;
+                        }
+                        return;
+                    }
+                }
+
+                if (actualWrap == wrap)
+                    return;
+
+                var speedRatio = ProportionWarp.SafeRatio(1f, board.Proportions.LegRatio);
+                Upsert(ref commands, new LayerCommand
+                {
+                    Slot = AnimationLayerSlot.Locomotion,
+                    Clip = clip,
+                    MaskMode = LayerMaskMode.FullBody,
+                    Mode = global::SA.ClipMode.Override,
+                    Wrap = wrap,
+                    Weight = 1f,
+                    BlendSeconds = 0.16f,
+                    Speed = speedRatio > 0f ? speedRatio : 1f,
+                    TargetPhase = 0f,
+                    SeekPhase = 0,
+                    CommandToken = 0u,
+                    AppliedToken = 0u,
+                    Synced = 0,
+                    Mirror = mirrored,
+                    Active = 1,
+                    Clear = 0
+                });
             }
 
             static void Upsert(ref DynamicBuffer<LayerCommand> commands, in LayerCommand entry)

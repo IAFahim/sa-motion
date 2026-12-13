@@ -300,7 +300,7 @@ namespace SA.Layers.Editor
                         var settings = new MotionDatabaseBuildSettings
                         {
                             SampleRateHz = data.SampleRateHz > 1f ? data.SampleRateHz : 30f,
-                            Horizons = data.Horizons.z > 0f ? data.Horizons : new float3(0.2f, 0.4f, 0.6f),
+                            Horizons = MotionDatabaseBuilder.ResolveHorizons(data.Horizons),
                             LeafSize = data.LeafSize > 0 ? data.LeafSize : 16,
                             RigBones = rigBones,
                             FootParams = data.FootLock.SpeedLockThreshold > 0f ? data.FootLock : FootLockParams.Default,
@@ -444,44 +444,34 @@ namespace SA.Layers.Editor
 
             var hadBuffer = EntityManager.HasBuffer<TwoBoneConstraint>(entity);
             var existing = hadBuffer ? EntityManager.GetBuffer<TwoBoneConstraint>(entity) : default;
-            var leftIdx = hadBuffer ? FindChainIndex(existing, lUpper, lMid, lEnd) : -1;
-            var rightIdx = hadBuffer ? FindChainIndex(existing, rUpper, rMid, rEnd) : -1;
-
-            if (!hadBuffer || leftIdx < 0 || rightIdx < 0)
+            var outBuf = hadBuffer ? ecb.SetBuffer<TwoBoneConstraint>(entity) : ecb.AddBuffer<TwoBoneConstraint>(entity);
+            if (hadBuffer)
             {
-                var outBuf = hadBuffer ? ecb.SetBuffer<TwoBoneConstraint>(entity) : ecb.AddBuffer<TwoBoneConstraint>(entity);
-                if (hadBuffer)
-                {
-                    for (var i = 0; i < existing.Length; i++)
-                        outBuf.Add(existing[i]);
-                }
-                if (leftIdx < 0)
-                {
-                    leftIdx = outBuf.Length;
-                    outBuf.Add(new TwoBoneConstraint
-                    {
-                        Upper = lUpper,
-                        Middle = lMid,
-                        End = lEnd,
-                        Target = Entity.Null,
-                        Pole = Entity.Null,
-                        Weight = 0f
-                    });
-                }
-                if (rightIdx < 0)
-                {
-                    rightIdx = outBuf.Length;
-                    outBuf.Add(new TwoBoneConstraint
-                    {
-                        Upper = rUpper,
-                        Middle = rMid,
-                        End = rEnd,
-                        Target = Entity.Null,
-                        Pole = Entity.Null,
-                        Weight = 0f
-                    });
-                }
+                for (var i = 0; i < existing.Length; i++)
+                    outBuf.Add(existing[i]);
             }
+
+            var leftIdx = outBuf.Length;
+            outBuf.Add(new TwoBoneConstraint
+            {
+                Upper = lUpper,
+                Middle = lMid,
+                End = lEnd,
+                Target = Entity.Null,
+                Pole = Entity.Null,
+                Weight = 0f
+            });
+
+            var rightIdx = outBuf.Length;
+            outBuf.Add(new TwoBoneConstraint
+            {
+                Upper = rUpper,
+                Middle = rMid,
+                End = rEnd,
+                Target = Entity.Null,
+                Pole = Entity.Null,
+                Weight = 0f
+            });
 
             ecb.AddComponent(entity, new FootLockConfig
             {
@@ -520,17 +510,6 @@ namespace SA.Layers.Editor
             mid = boneEntities[midIdx].Value;
             end = boneEntities[footBoneIdx].Value;
             return upper != Entity.Null && mid != Entity.Null && end != Entity.Null;
-        }
-
-        static int FindChainIndex(DynamicBuffer<TwoBoneConstraint> constraints, Entity upper, Entity mid, Entity end)
-        {
-            for (var i = 0; i < constraints.Length; i++)
-            {
-                var c = constraints[i];
-                if (c.Upper == upper && c.Middle == mid && c.End == end)
-                    return i;
-            }
-            return -1;
         }
 
         void ResolveValidatedPoseBones(

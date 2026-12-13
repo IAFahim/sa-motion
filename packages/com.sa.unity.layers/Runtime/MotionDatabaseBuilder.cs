@@ -59,6 +59,13 @@ namespace SA.Layers
 
     public static class MotionDatabaseBuilder
     {
+        public static readonly float3 DefaultHorizons = new float3(0.2f, 0.4f, 0.6f);
+
+        public static float3 ResolveHorizons(in float3 horizons) =>
+            math.all(math.isfinite(horizons)) && horizons.x > 0f && horizons.y > horizons.x && horizons.z > horizons.y
+                ? horizons
+                : DefaultHorizons;
+
         public static BlobAssetReference<MotionDatabaseBlob> Build(
             ref RigBlob rig,
             ReadOnlySpan<ClipAsset> clips,
@@ -68,7 +75,7 @@ namespace SA.Layers
         {
             var hz = settings.SampleRateHz > 1f ? settings.SampleRateHz : 30f;
             var dt = 1f / hz;
-            var horizons = settings.Horizons.z > 0f ? settings.Horizons : new float3(0.2f, 0.4f, 0.6f);
+            var horizons = ResolveHorizons(settings.Horizons);
             var leafSize = settings.LeafSize > 0 ? settings.LeafSize : 16;
             var bones = settings.RigBones.PelvisBone >= 0 || settings.RigBones.LeftFootBone >= 0
                 ? settings.RigBones

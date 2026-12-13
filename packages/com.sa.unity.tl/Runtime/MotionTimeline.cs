@@ -457,6 +457,8 @@ namespace SA.Tl
 
         public static void Apply(in MotionWarpSample value, ref TimelineMotionWarpState state)
         {
+            if (!state.Active && value.Active)
+                state.YieldedToExternal = false;
             state.TargetLocalOffset = value.TargetLocalOffset;
             state.TargetEulerDegrees = value.TargetEulerDegrees;
             state.WatchLayer = value.WatchLayer;
@@ -484,6 +486,7 @@ namespace SA.Tl
             state.WarpRotation = false;
             state.PreserveVerticalOffset = false;
             state.Active = false;
+            state.YieldedToExternal = false;
             state.Version++;
         }
     }
@@ -504,6 +507,7 @@ namespace SA.Tl
         public uint Version;
         public uint ConsumedVersion;
         public bool OwnsWarpTarget;
+        public bool YieldedToExternal;
         public float3 AnchoredLocalOffset;
         public float3 AnchoredEulerDegrees;
         public byte AnchoredWatchLayer;
@@ -542,6 +546,7 @@ namespace SA.Tl
             int appliedClipIndex)
         {
             OwnsWarpTarget = true;
+            YieldedToExternal = false;
             AnchoredLocalOffset = localOffset;
             AnchoredEulerDegrees = eulerDegrees;
             AnchoredWatchLayer = watchLayer;
@@ -561,6 +566,12 @@ namespace SA.Tl
             LastAppliedRotation = quaternion.identity;
             LastAppliedLayer = 0;
             LastAppliedClipIndex = -1;
+        }
+
+        public void YieldOwnership()
+        {
+            ClearOwnership();
+            YieldedToExternal = true;
         }
 
         public bool TryReleaseWarpOwnership(in float3 curPos, in quaternion curRot, byte curLayer, int curClipIndex)

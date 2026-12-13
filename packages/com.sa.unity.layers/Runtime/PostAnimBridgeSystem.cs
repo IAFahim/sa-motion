@@ -165,12 +165,24 @@ namespace SA.Layers
                 {
                     if (ws.TryReleaseWarpOwnership(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
                         warpLookup.SetComponentEnabled(entity, false);
+                    ws.YieldedToExternal = false;
                     continue;
                 }
 
-                if (ws.OwnsWarpTarget && !ws.StillOwnsTarget(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
+                if (ws.YieldedToExternal)
+                    continue;
+
+                if (ws.OwnsWarpTarget)
                 {
-                    ws.ClearOwnership();
+                    if (!warpLookup.IsComponentEnabled(entity) || !ws.StillOwnsTarget(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
+                    {
+                        ws.YieldOwnership();
+                        continue;
+                    }
+                }
+                else if (warpLookup.IsComponentEnabled(entity))
+                {
+                    ws.YieldOwnership();
                     continue;
                 }
 
