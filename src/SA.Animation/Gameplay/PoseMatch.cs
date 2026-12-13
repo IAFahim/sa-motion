@@ -97,6 +97,7 @@ namespace SA.Animation
         public PoseVec14 Velocities;
         public byte BoneCount;
         public byte HasVelocities;
+        public ushort ValidBoneMask;
         public StandardPoseMainFlags MainFlags;
         public StandardPoseLimbFlags LimbFlags;
         public int ClipIndex;
@@ -258,6 +259,11 @@ namespace SA.Animation
 
                 for (var b = 0; b < bones; b++)
                 {
+                    var bit = 1u << b;
+                    if (query.ValidBoneMask != 0 && (query.ValidBoneMask & bit) == 0u)
+                        continue;
+                    if (c.ValidBoneMask != 0 && (c.ValidBoneMask & bit) == 0u)
+                        continue;
                     var qp = query.GetPosition(b);
                     var cp = c.GetPosition(b);
                     posCost += (qp - cp).LengthSquared;
@@ -283,6 +289,10 @@ namespace SA.Animation
                     var stanceMask = StandardPoseLimbFlags.Neutral | StandardPoseLimbFlags.LeftFootForward | StandardPoseLimbFlags.RightFootForward;
                     if ((query.LimbFlags & stanceMask) != (c.LimbFlags & stanceMask))
                         cost += limbPenalty;
+                    if ((query.LimbFlags & StandardPoseLimbFlags.LeftArmUp) != (c.LimbFlags & StandardPoseLimbFlags.LeftArmUp))
+                        cost += limbPenalty * 0.5f;
+                    if ((query.LimbFlags & StandardPoseLimbFlags.RightArmUp) != (c.LimbFlags & StandardPoseLimbFlags.RightArmUp))
+                        cost += limbPenalty * 0.5f;
                 }
 
                 if (Scalar.IsFinite(cost) && cost < bestCost)

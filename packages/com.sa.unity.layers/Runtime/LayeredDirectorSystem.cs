@@ -180,7 +180,8 @@ namespace SA.Layers
                             TransitionPlayback.Inertialize(ref intents, blend);
                         var seeking = states[existingIdx];
                         if (needsSeek)
-                            seeking.Phase = Sampling.Wrapped(cmd.TargetPhase, seeking.Wrap);
+                            seeking.Phase = Sampling.Wrapped(cmd.TargetPhase, cmd.Wrap);
+                        seeking.Wrap = cmd.Wrap;
                         seeking.Mirror = wantMirror;
                         seeking.Weight = math.saturate(resolvedWeight);
                         seeking.Speed = speed;
@@ -195,6 +196,7 @@ namespace SA.Layers
                     else
                     {
                         var existing = states[existingIdx];
+                        existing.Wrap = cmd.Wrap;
                         existing.Weight = math.saturate(resolvedWeight);
                         existing.Speed = speed;
                         states[existingIdx] = existing;

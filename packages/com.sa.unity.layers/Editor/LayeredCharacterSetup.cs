@@ -1,4 +1,6 @@
 using SA.Editor;
+using SA.IK;
+using SA.Reactions;
 using UnityEditor;
 using UnityEngine;
 
@@ -23,13 +25,6 @@ namespace SA.Layers.Editor
 
         static LayeredCharacterAuthoring ConfigureExtraInternal(GameObject root, RigAuthoring rig)
         {
-            if (rig != null)
-            {
-                rig.Engine = Engine.Gpu;
-                rig.Inertialize = true;
-                EditorUtility.SetDirty(rig);
-            }
-
             var authoring = root.GetComponent<LayeredCharacterAuthoring>();
             if (authoring == null)
                 authoring = Undo.AddComponent<LayeredCharacterAuthoring>(root);
@@ -47,6 +42,18 @@ namespace SA.Layers.Editor
                     authoring.ChestBone = animator.GetBoneTransform(HumanBodyBones.UpperChest) ?? animator.GetBoneTransform(HumanBodyBones.Chest);
                 if (authoring.RootBone == null)
                     authoring.RootBone = root.transform;
+            }
+
+            if (rig != null)
+            {
+                var needsCpu = root.GetComponent<RagdollAuthoring>() != null
+                    || root.GetComponent<IKAuthoring>() != null
+                    || root.GetComponent<ICpuPoseFeature>() != null
+                    || rig.FootIK
+                    || authoring.EnableFootLock;
+                rig.Engine = needsCpu ? Engine.Cpu : Engine.Gpu;
+                rig.Inertialize = true;
+                EditorUtility.SetDirty(rig);
             }
 
             EditorUtility.SetDirty(authoring);

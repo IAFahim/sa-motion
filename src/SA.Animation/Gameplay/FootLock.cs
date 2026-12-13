@@ -70,9 +70,21 @@ namespace SA.Animation
 
             if (wantPlanted != 0)
             {
-                if (state.Locked == 0 && state.LockWeight <= 1e-4f)
+                if (state.Locked == 0)
                 {
-                    state.AnchorPos = animFootWorld;
+                    if (state.LockWeight > 1e-4f)
+                    {
+                        var blended = Lerp3(animFootWorld, state.AnchorPos, state.LockWeight);
+                        var delta = blended - animFootWorld;
+                        var dist = delta.Length;
+                        if (dist > maxStretch && dist > 1e-6f)
+                            blended = animFootWorld + delta * (maxStretch / dist);
+                        state.AnchorPos = blended;
+                    }
+                    else
+                    {
+                        state.AnchorPos = animFootWorld;
+                    }
                 }
                 else
                 {

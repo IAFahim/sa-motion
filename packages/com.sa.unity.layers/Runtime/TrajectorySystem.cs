@@ -2,6 +2,7 @@ using System;
 using SA.Animation;
 using SA.Motion.Numerics;
 using Unity.Burst;
+using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Transforms;
@@ -12,11 +13,24 @@ namespace SA.Layers
     [UpdateInGroup(typeof(LayersSystemGroup), OrderFirst = true)]
     public partial struct TrajectorySystem : ISystem
     {
+        ComponentLookup<MotionDatabaseRef> dbLookup;
+
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
+        {
+            dbLookup = state.GetComponentLookup<MotionDatabaseRef>(true);
+        }
+
         [BurstCompile]
         public void OnUpdate(ref SystemState state)
         {
+            dbLookup.Update(ref state);
             var dt = math.clamp(SystemAPI.Time.DeltaTime, 0f, 0.1f);
-            state.Dependency = new TrajectoryJob { DeltaTime = dt }.ScheduleParallel(state.Dependency);
+            state.Dependency = new TrajectoryJob
+            {
+                DeltaTime = dt,
+                DbLookup = dbLookup
+            }.ScheduleParallel(state.Dependency);
         }
 
         [BurstCompile]
@@ -24,8 +38,9 @@ namespace SA.Layers
         partial struct TrajectoryJob : IJobEntity
         {
             public float DeltaTime;
+            [ReadOnly] public ComponentLookup<MotionDatabaseRef> DbLookup;
 
-            void Execute(in LocalTransform transform, ref MotionBlackboard board)
+            void Execute(Entity entity, in LocalTransform transform, ref MotionBlackboard board)
             {
                 var desiredDir = board.MoveInput;
                 var dirSq = math.lengthsq(desiredDir);
@@ -65,10 +80,18 @@ namespace SA.Layers
                     DeltaSeconds = DeltaTime
                 };
 
+                var horizons = new float3(0.2f, 0.4f, 0.6f);
+                if (DbLookup.TryGetComponent(entity, out var dbRef) && dbRef.Value.IsCreated)
+                {
+                    var h = dbRef.Value.Value.Horizons;
+                    if (math.all(math.isfinite(h)) && h.x > 0f && h.y > h.x && h.z > h.y)
+                        horizons = h;
+                }
+
                 Span<float> offsets = stackalloc float[3];
-                offsets[0] = 0.2f;
-                offsets[1] = 0.4f;
-                offsets[2] = 0.6f;
+                offsets[0] = horizons.x;
+                offsets[1] = horizons.y;
+                offsets[2] = horizons.z;
                 Span<TrajectoryPoint> predicted = stackalloc TrajectoryPoint[3];
                 TrajectoryMath.PredictFuture(input, offsets, predicted);
                 board.HorizonNear = predicted[0];

@@ -123,6 +123,7 @@ namespace SA.Layers
         public float AngVelToleranceSq;
         public float MotionlessSeconds;
         public float BlendSeconds;
+        public float RecoveryHandoffPhase;
         public float MotionlessTimer;
         public byte TargetLayer;
         public byte Triggered;
@@ -134,6 +135,7 @@ namespace SA.Layers
             AngVelToleranceSq = 0.50f,
             MotionlessSeconds = 0.60f,
             BlendSeconds = 0.25f,
+            RecoveryHandoffPhase = 0.95f,
             MotionlessTimer = 0f,
             TargetLayer = 0,
             Triggered = 0,
@@ -199,17 +201,23 @@ namespace SA.Layers
         public ProportionScale Proportions;
 
         public int ActiveClipIndex;
+        public int ActiveCandidateIndex;
         public float ActiveClipTime;
         public float SearchTimer;
         public uint TransitionKey;
         public uint CommandSequence;
+        public ClipId RecoveryClip;
+        public byte RecoveryActive;
+        public byte RecoveryLayer;
 
         public static MotionBlackboard Default => new MotionBlackboard
         {
             HalfLifeSeconds = 0.16f,
             Proportions = ProportionScale.Identity,
             Stance = StanceFoot.Both,
-            ActiveClipIndex = -1
+            ActiveClipIndex = -1,
+            ActiveCandidateIndex = -1,
+            RecoveryClip = ClipId.None
         };
     }
 

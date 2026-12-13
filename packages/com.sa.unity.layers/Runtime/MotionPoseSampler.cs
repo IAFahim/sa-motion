@@ -161,7 +161,7 @@ namespace SA.Layers
                     if (dur > 1e-4f)
                     {
                         var rate = st.Synced ? Playback.SyncedRate(clips, states, st.Layer) : Playback.Rate(clips, st);
-                        var dPhase = math.abs(rate * dt) / dur;
+                        var dPhase = math.abs(rate * dt);
                         if (Sampling.Shape(st.Phase, st.Wrap) < dPhase)
                             useForward = true;
                         break;
@@ -179,10 +179,10 @@ namespace SA.Layers
                     if (dur > 1e-4f)
                     {
                         var rate = st.Synced ? Playback.SyncedRate(clips, states, st.Layer) : Playback.Rate(clips, st);
-                        var dPhase = (rate * dt) / dur;
+                        var dPhase = rate * dt;
                         if (useForward)
                         {
-                            st.Phase = math.min(1f, Sampling.Shape(st.Phase, st.Wrap) + dPhase);
+                            st.Phase = math.saturate(Sampling.Shape(st.Phase, st.Wrap) + dPhase);
                             st.Wrap = global::SA.Wrap.Clamp;
                         }
                         else

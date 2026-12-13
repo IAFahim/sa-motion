@@ -88,7 +88,8 @@ namespace SA.Animation
         LeftFootPlanted = 1 << 0,
         RightFootPlanted = 1 << 1,
         Mirrored = 1 << 2,
-        DoNotUse = 1 << 3
+        DoNotUse = 1 << 3,
+        NonLooping = 1 << 4
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -307,15 +308,8 @@ namespace SA.Animation
             return Scalar.IsFinite(sum) ? sum : float.PositiveInfinity;
         }
 
-        public static int MaxBvhNodes(int frameCount, int leafSize = 16)
-        {
-            if (frameCount <= 0)
-                return 0;
-            var ls = leafSize > 0 ? leafSize : 1;
-            var leaves = (frameCount + ls - 1) / ls;
-            var cap = leaves * 4 + 8;
-            return cap > frameCount * 2 ? frameCount * 2 : cap;
-        }
+        public static int MaxBvhNodes(int frameCount, int leafSize = 16) =>
+            frameCount <= 0 ? 0 : frameCount * 2 - 1;
 
         public static int BuildBvh(
             ReadOnlySpan<MotionFeature32> standardized,
@@ -327,12 +321,12 @@ namespace SA.Animation
             if (count <= 0 || nodes.IsEmpty)
                 return 0;
             var ls = leafSize > 0 ? leafSize : 1;
-            var nextNode = 0;
-            BuildRecursive(standardized, meta, nodes, ls, 0, count, 0, ref nextNode);
+            var nextNode = 1;
+            BuildRecursive(standardized, meta, nodes, ls, 0, count, 0, 0, ref nextNode);
             return nextNode;
         }
 
-        static int BuildRecursive(
+        static void BuildRecursive(
             ReadOnlySpan<MotionFeature32> standardized,
             ReadOnlySpan<MotionFrameMeta> meta,
             Span<MotionBvhNode> nodes,
@@ -340,14 +334,14 @@ namespace SA.Animation
             int start,
             int count,
             int depth,
+            int nodeIndex,
             ref int nextNode)
         {
-            var nodeIndex = nextNode++;
             var canSplit = count > leafSize && depth < 48 && nextNode + 2 <= nodes.Length;
             if (!canSplit)
             {
                 nodes[nodeIndex] = BuildLeaf(standardized, meta, start, count);
-                return nodeIndex;
+                return;
             }
 
             var split = FindSplitPoint(meta, start, count);
@@ -356,13 +350,14 @@ namespace SA.Animation
             if (leftCount <= 0 || rightCount <= 0)
             {
                 nodes[nodeIndex] = BuildLeaf(standardized, meta, start, count);
-                return nodeIndex;
+                return;
             }
 
-            var left = BuildRecursive(standardized, meta, nodes, leafSize, start, leftCount, depth + 1, ref nextNode);
-            var right = BuildRecursive(standardized, meta, nodes, leafSize, split, rightCount, depth + 1, ref nextNode);
+            var left = nextNode++;
+            var right = nextNode++;
+            BuildRecursive(standardized, meta, nodes, leafSize, start, leftCount, depth + 1, left, ref nextNode);
+            BuildRecursive(standardized, meta, nodes, leafSize, split, rightCount, depth + 1, right, ref nextNode);
             nodes[nodeIndex] = MergeInternal(nodes[left], nodes[right], left, right);
-            return nodeIndex;
         }
 
         static int FindSplitPoint(ReadOnlySpan<MotionFrameMeta> meta, int start, int count)

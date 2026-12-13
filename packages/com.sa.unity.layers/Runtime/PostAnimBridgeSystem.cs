@@ -158,28 +158,39 @@ namespace SA.Layers
                     continue;
                 if (!warpLookup.HasComponent(entity))
                     continue;
+
+                var target = warpLookup[entity];
+                var curClipIdx = target.WatchClip.IsNone ? -1 : target.WatchClip.Index;
                 if (!ws.Active)
                 {
-                    if (ws.TryReleaseWarpOwnership())
+                    if (ws.TryReleaseWarpOwnership(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
                         warpLookup.SetComponentEnabled(entity, false);
                     continue;
                 }
 
-                var target = warpLookup[entity];
+                if (ws.OwnsWarpTarget && !ws.StillOwnsTarget(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
+                {
+                    ws.ClearOwnership();
+                    continue;
+                }
+
                 var needsAnchor = ws.NeedsWorldAnchor(ws.TargetLocalOffset, ws.TargetEulerDegrees, ws.WatchLayer);
+                var activeClip = FindPlayingClip(entity, ws.WatchLayer, ref clipStateLookup);
                 if (needsAnchor)
                 {
                     var xf = transform.ValueRO;
                     target.TargetPosition = xf.TransformPoint(ws.TargetLocalOffset);
                     target.TargetRotation = math.mul(xf.Rotation, quaternion.EulerXYZ(math.radians(ws.TargetEulerDegrees)));
                     target.WatchLayer = ws.WatchLayer;
-                    target.WatchClip = FindPlayingClip(entity, ws.WatchLayer, ref clipStateLookup);
+                    target.WatchClip = activeClip;
                     target.Initialized = 0;
                 }
-                else if (target.WatchClip.IsNone)
+                else if (!activeClip.IsNone && (target.WatchClip.IsNone || activeClip.Index != target.WatchClip.Index))
                 {
-                    target.WatchClip = FindPlayingClip(entity, ws.WatchLayer, ref clipStateLookup);
+                    target.WatchClip = activeClip;
+                    target.Initialized = 0;
                 }
+
                 target.StartPhase = ws.StartPhase;
                 target.EndPhase = ws.EndPhase;
                 target.MaxTranslationPerStep = ws.MaxTranslationPerStep;
@@ -188,21 +199,31 @@ namespace SA.Layers
                 target.PreserveVerticalOffset = ws.PreserveVerticalOffset ? (byte)1 : (byte)0;
                 warpLookup[entity] = target;
                 warpLookup.SetComponentEnabled(entity, true);
-                ws.MarkWarpOwned(ws.TargetLocalOffset, ws.TargetEulerDegrees, ws.WatchLayer);
+                var nextClipIdx = target.WatchClip.IsNone ? -1 : target.WatchClip.Index;
+                ws.RecordApplied(ws.TargetLocalOffset, ws.TargetEulerDegrees, ws.WatchLayer, target.TargetPosition, target.TargetRotation, nextClipIdx);
             }
         }
 
         static ClipId FindPlayingClip(Entity entity, byte watchLayer, ref BufferLookup<ClipState> clipStateLookup)
         {
+            var chosen = ClipId.None;
+            var bestScore = -1f;
             if (clipStateLookup.TryGetBuffer(entity, out var states))
             {
                 for (var i = 0; i < states.Length; i++)
                 {
-                    if (states[i].Layer == watchLayer && states[i].FadeRate >= 0f)
-                        return states[i].Clip;
+                    var st = states[i];
+                    if (st.Layer != watchLayer || st.Clip.IsNone || st.FadeRate < 0f)
+                        continue;
+                    var score = math.max(0f, st.Weight * st.Fade);
+                    if (chosen.IsNone || score > bestScore)
+                    {
+                        bestScore = score;
+                        chosen = st.Clip;
+                    }
                 }
             }
-            return ClipId.None;
+            return chosen;
         }
 
         static void ReleaseOwnedRagdollStrength(ref TimelineReactionState rs, Entity entity, ref ComponentLookup<Ragdoll> ragdollLookup)

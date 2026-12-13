@@ -69,21 +69,54 @@ namespace SA.Layers
                     return;
 
                 var actualTime = board.ActiveClipTime;
+                var actualClipIdx = board.ActiveClipIndex;
+                var actualMirrored = board.ActiveMirrored;
+                var playingFound = false;
                 var clipSpan = clips.AsNativeArray().AsReadOnlySpan();
+
                 if (board.ActiveClipIndex >= 0 && board.ActiveClipIndex < clipSpan.Length && clipSpan[board.ActiveClipIndex].Value.IsCreated)
                 {
                     var activeClipId = Names.ClipAt(clipSpan, board.ActiveClipIndex);
                     var playingIdx = Playback.Find(states, (byte)AnimationLayerSlot.Locomotion, activeClipId);
-                    if (playingIdx >= 0)
+                    if (playingIdx >= 0 && states[playingIdx].FadeRate >= 0f)
                     {
                         var activeDuration = math.max(0f, clipSpan[board.ActiveClipIndex].Value.Value.Duration);
                         var activePhase = Sampling.Shape(states[playingIdx].Phase, states[playingIdx].Wrap);
                         actualTime = activePhase * activeDuration;
+                        actualMirrored = states[playingIdx].Mirror ? (byte)1 : (byte)0;
+                        actualClipIdx = board.ActiveClipIndex;
+                        playingFound = true;
+                    }
+                }
+                if (!playingFound)
+                {
+                    var bestScore = 0f;
+                    for (var i = 0; i < states.Length; i++)
+                    {
+                        var st = states[i];
+                        if (st.Layer != (byte)AnimationLayerSlot.Locomotion || st.Clip.IsNone || st.FadeRate < 0f)
+                            continue;
+                        var cIdx = st.Clip.Index;
+                        if (cIdx >= clipSpan.Length || !clipSpan[cIdx].Value.IsCreated)
+                            continue;
+                        var score = math.max(0f, st.Weight * st.Fade);
+                        if (!playingFound || score > bestScore)
+                        {
+                            bestScore = score;
+                            actualClipIdx = cIdx;
+                            var activeDuration = math.max(0f, clipSpan[cIdx].Value.Value.Duration);
+                            var activePhase = Sampling.Shape(st.Phase, st.Wrap);
+                            actualTime = activePhase * activeDuration;
+                            actualMirrored = st.Mirror ? (byte)1 : (byte)0;
+                            playingFound = true;
+                        }
                     }
                 }
 
-                if (board.PauseMotionMatching != 0)
+                if (board.PauseMotionMatching != 0 || board.RecoveryActive != 0)
                 {
+                    if (hasV2 && playingFound)
+                        SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -110,12 +143,16 @@ namespace SA.Layers
                     if (!urgent && (board.SearchTimer > 0f || !groupMatch))
                     {
                         BudgetLookup[entity] = budget;
+                        if (hasV2 && playingFound)
+                            SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
                         board.ActiveClipTime = actualTime;
                         return;
                     }
                 }
                 else if (board.SearchTimer > 0f && board.ActiveClipIndex >= 0)
                 {
+                    if (hasV2 && playingFound)
+                        SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
@@ -142,7 +179,10 @@ namespace SA.Layers
                         localVel,
                         reqTags,
                         forbTags,
+                        actualClipIdx,
                         actualTime,
+                        actualMirrored,
+                        playingFound,
                         hasBudget,
                         ref budget);
                     if (hasBudget)
@@ -185,7 +225,7 @@ namespace SA.Layers
                     return;
                 }
 
-                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, 0, actualTime);
+                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, 0, global::SA.Wrap.Loop, actualTime, out _);
             }
 
             void ExecuteV2(
@@ -199,7 +239,10 @@ namespace SA.Layers
                 in Float2 localVel,
                 uint reqTags,
                 uint forbTags,
+                int actualClipIdx,
                 float actualTime,
+                byte actualMirrored,
+                bool playingFound,
                 bool hasBudget,
                 ref MotionQueryBudget budget)
             {
@@ -284,15 +327,107 @@ namespace SA.Layers
 
                 if (result.Found == 0)
                 {
+                    if (playingFound)
+                        SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
                     board.ActiveClipTime = actualTime;
                     return;
                 }
 
-                board.LeftContactWeight = (result.Flags & MotionFrameFlags.LeftFootPlanted) != 0 ? 1f : 0f;
-                board.RightContactWeight = (result.Flags & MotionFrameFlags.RightFootPlanted) != 0 ? 1f : 0f;
                 var winMirror = (byte)((result.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
+                var winWrap = (result.Flags & MotionFrameFlags.NonLooping) != 0 ? global::SA.Wrap.Clamp : global::SA.Wrap.Loop;
 
-                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, winMirror, actualTime);
+                ApplySelection(ref board, clipSpan, ref commands, result.ClipIndex, result.ClipTimeSeconds, result.NormalizedPhase, winMirror, winWrap, actualTime, out var appliedJump);
+                if (appliedJump)
+                {
+                    board.ActiveCandidateIndex = result.CandidateIndex;
+                    board.LeftContactWeight = (result.Flags & MotionFrameFlags.LeftFootPlanted) != 0 ? 1f : 0f;
+                    board.RightContactWeight = (result.Flags & MotionFrameFlags.RightFootPlanted) != 0 ? 1f : 0f;
+                }
+                else if (playingFound)
+                {
+                    SyncContactsFromActualPlayback(ref board, ref blob, actualClipIdx, actualTime, actualMirrored);
+                }
+            }
+
+            static void SyncContactsFromActualPlayback(
+                ref MotionBlackboard board,
+                ref MotionDatabaseBlob blob,
+                int clipIndex,
+                float clipTime,
+                byte mirrored)
+            {
+                if (clipIndex < 0 || blob.FrameMeta.Length == 0)
+                    return;
+
+                var metaLen = blob.FrameMeta.Length;
+                var bestIdx = -1;
+                var bestErr = float.PositiveInfinity;
+                var hint = board.ActiveCandidateIndex;
+
+                if ((uint)hint < (uint)metaLen)
+                {
+                    ref var hm = ref blob.FrameMeta[hint];
+                    var hmMirror = (byte)((hm.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
+                    if (hm.ClipIndex == clipIndex && hmMirror == mirrored)
+                    {
+                        var cur = hint;
+                        var curErr = math.abs(hm.ClipTimeSeconds - clipTime);
+                        while (cur + 1 < metaLen)
+                        {
+                            ref var nxt = ref blob.FrameMeta[cur + 1];
+                            var nxtMirror = (byte)((nxt.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
+                            if (nxt.ClipIndex != clipIndex || nxtMirror != mirrored)
+                                break;
+                            var e = math.abs(nxt.ClipTimeSeconds - clipTime);
+                            if (e > curErr)
+                                break;
+                            curErr = e;
+                            cur++;
+                        }
+                        if (cur == hint)
+                        {
+                            while (cur - 1 >= 0)
+                            {
+                                ref var prv = ref blob.FrameMeta[cur - 1];
+                                var prvMirror = (byte)((prv.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
+                                if (prv.ClipIndex != clipIndex || prvMirror != mirrored)
+                                    break;
+                                var e = math.abs(prv.ClipTimeSeconds - clipTime);
+                                if (e > curErr)
+                                    break;
+                                curErr = e;
+                                cur--;
+                            }
+                        }
+                        bestIdx = cur;
+                        bestErr = curErr;
+                    }
+                }
+
+                if (bestIdx < 0 || bestErr > 0.2f)
+                {
+                    for (var i = 0; i < metaLen; i++)
+                    {
+                        ref var m = ref blob.FrameMeta[i];
+                        var mMirror = (byte)((m.Flags & MotionFrameFlags.Mirrored) != 0 ? 1 : 0);
+                        if (m.ClipIndex != clipIndex || mMirror != mirrored)
+                            continue;
+                        var err = math.abs(m.ClipTimeSeconds - clipTime);
+                        if (err < bestErr)
+                        {
+                            bestErr = err;
+                            bestIdx = i;
+                        }
+                    }
+                }
+
+                if (bestIdx >= 0)
+                {
+                    var flags = blob.FrameMeta[bestIdx].Flags;
+                    board.ActiveCandidateIndex = bestIdx;
+                    board.LeftContactWeight = (flags & MotionFrameFlags.LeftFootPlanted) != 0 ? 1f : 0f;
+                    board.RightContactWeight = (flags & MotionFrameFlags.RightFootPlanted) != 0 ? 1f : 0f;
+                }
             }
 
             static void RecordBudget(ref MotionQueryBudget budget, in MotionBlackboard board, uint reqTags, uint forbTags, int candidateIdx)
@@ -312,8 +447,11 @@ namespace SA.Layers
                 float clipTimeSeconds,
                 float normalizedPhase,
                 byte mirrored,
-                float actualTime)
+                global::SA.Wrap wrap,
+                float actualTime,
+                out bool appliedJump)
             {
+                appliedJump = false;
                 if ((uint)clipIndex >= (uint)clipSpan.Length)
                 {
                     board.ActiveClipTime = actualTime;
@@ -336,14 +474,16 @@ namespace SA.Layers
                 }
 
                 var winDuration = math.max(0f, clipSpan[clipIndex].Value.Value.Duration);
-                var targetPhase = normalizedPhase > 0f || winDuration <= 1e-5f
-                    ? FootPhase.WrapPhase(normalizedPhase)
-                    : FootPhase.WrapPhase(clipTimeSeconds / winDuration);
+                var rawPhase = normalizedPhase > 0f || winDuration <= 1e-5f
+                    ? normalizedPhase
+                    : clipTimeSeconds / winDuration;
+                var targetPhase = wrap == global::SA.Wrap.Clamp ? math.saturate(rawPhase) : FootPhase.WrapPhase(rawPhase);
 
                 board.ActiveClipIndex = clipIndex;
                 board.ActiveClipTime = clipTimeSeconds;
                 board.ActiveMirrored = mirrored;
                 var token = ++board.CommandSequence;
+                appliedJump = true;
 
                 var speedRatio = ProportionWarp.SafeRatio(1f, board.Proportions.LegRatio);
                 var entry = new LayerCommand
@@ -352,7 +492,7 @@ namespace SA.Layers
                     Clip = clip,
                     MaskMode = LayerMaskMode.FullBody,
                     Mode = global::SA.ClipMode.Override,
-                    Wrap = global::SA.Wrap.Loop,
+                    Wrap = wrap,
                     Weight = 1f,
                     BlendSeconds = 0.16f,
                     Speed = speedRatio > 0f ? speedRatio : 1f,

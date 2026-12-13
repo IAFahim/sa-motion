@@ -14,7 +14,7 @@ namespace SA.Layers
         public float ForceSearchSpeedDelta = 1.5f;
         public byte BudgetGroupCount = 1;
         public byte BudgetGroupIndex = 0;
-        public bool EnableFootLock = true;
+        public bool EnableFootLock = false;
         public FootLockParams FootLock = FootLockParams.Default;
         public bool EnableMotionWarp = true;
         public bool EnableTimelineDrivers = true;

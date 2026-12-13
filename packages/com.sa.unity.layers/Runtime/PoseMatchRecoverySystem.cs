@@ -14,8 +14,8 @@ namespace SA.Layers
 {
     [BurstCompile]
     [UpdateInGroup(typeof(LayersSystemGroup))]
-    [UpdateAfter(typeof(MotionMatchingSystem))]
-    [UpdateBefore(typeof(LayeredDirectorSystem))]
+    [UpdateAfter(typeof(PostAnimBridgeSystem))]
+    [UpdateBefore(typeof(MotionMatchingSystem))]
     public partial struct PoseMatchRecoverySystem : ISystem
     {
         ComponentLookup<LocalTransform> transformLookup;
@@ -62,6 +62,7 @@ namespace SA.Layers
                 in PoseDatabaseRef db,
                 in DynamicBuffer<RagdollBody> bodies,
                 in DynamicBuffer<ClipAsset> clips,
+                in DynamicBuffer<ClipState> states,
                 ref DynamicBuffer<LayerCommand> commands)
             {
                 if (cfg.Enabled == 0 || ragdoll.Spawned == 0 || bodies.Length == 0 || !db.Value.IsCreated)
@@ -70,18 +71,42 @@ namespace SA.Layers
                 if (ragdoll.Mode != RagdollMode.Limp)
                 {
                     cfg.Triggered = 0;
+                    if (board.RecoveryActive != 0)
+                    {
+                        if (HasPendingCommand(commands, board.RecoveryLayer, board.RecoveryClip))
+                            return;
+                        var handoff = cfg.RecoveryHandoffPhase > 0f && cfg.RecoveryHandoffPhase <= 1f ? cfg.RecoveryHandoffPhase : 0.95f;
+                        var recIdx = Playback.Find(states, board.RecoveryLayer, board.RecoveryClip);
+                        var done = recIdx < 0
+                            || Playback.HasFinished(states, board.RecoveryLayer, board.RecoveryClip)
+                            || Playback.NormalizedTime(states, board.RecoveryLayer, board.RecoveryClip) >= handoff;
+                        if (done)
+                        {
+                            board.RecoveryActive = 0;
+                            board.RecoveryClip = ClipId.None;
+                            if (board.RecoveryLayer == (byte)AnimationLayerSlot.Locomotion)
+                            {
+                                board.ActiveClipIndex = -1;
+                                board.ActiveCandidateIndex = -1;
+                                board.SearchTimer = 0f;
+                            }
+                        }
+                    }
                     return;
                 }
 
+                board.RecoveryActive = 0;
+                board.RecoveryClip = ClipId.None;
                 if (cfg.Triggered != 0)
                     return;
 
                 ref var blob = ref db.Value.Value;
-                if (blob.Entries.Length == 0)
+                if (blob.Entries.Length == 0 || blob.BoneIndices.Length == 0)
                     return;
 
-                var pelvisBoneIdx = blob.BoneIndices.Length > 0 ? blob.BoneIndices[0] : -1;
-                var pelvisEntity = FindBody(bodies, pelvisBoneIdx, 0);
+                var pelvisEntity = FindBodyExact(bodies, blob.BoneIndices[0]);
+                if (pelvisEntity == Entity.Null)
+                    return;
                 var linVelSq = 0f;
                 var angVelSq = 0f;
                 if (VelocityLookup.HasComponent(pelvisEntity))
@@ -127,9 +152,9 @@ namespace SA.Layers
                 }
                 else
                 {
-                    headEntity = FindBody(bodies, blob.BoneIndices.Length > 1 ? blob.BoneIndices[1] : -1, 1);
-                    leftFootEntity = FindBody(bodies, blob.BoneIndices.Length > 2 ? blob.BoneIndices[2] : -1, 2);
-                    rightFootEntity = FindBody(bodies, blob.BoneIndices.Length > 3 ? blob.BoneIndices[3] : -1, 3);
+                    headEntity = blob.BoneIndices.Length > 1 ? FindBodyExact(bodies, blob.BoneIndices[1]) : Entity.Null;
+                    leftFootEntity = blob.BoneIndices.Length > 2 ? FindBodyExact(bodies, blob.BoneIndices[2]) : Entity.Null;
+                    rightFootEntity = blob.BoneIndices.Length > 3 ? FindBodyExact(bodies, blob.BoneIndices[3]) : Entity.Null;
                 }
 
                 var headPos = pelvisPos + new float3(0f, 0.5f, 0f);
@@ -172,7 +197,7 @@ namespace SA.Layers
                 var pelvisAffine = PoseAlgebra.Affine(new BonePose { Position = pelvisPos, Rotation = pelvisRot, Scale = new float3(1f) });
                 var yaw = MotionPoseSampler.PlanarHeadingRadians(pelvisAffine);
 
-                var count = math.min(PoseFeature14.MaxBones, blob.BoneIndices.Length > 0 ? blob.BoneIndices.Length : bodies.Length);
+                var count = math.min(PoseFeature14.MaxBones, blob.BoneIndices.Length);
                 var query = new PoseFeature14
                 {
                     BoneCount = (byte)count,
@@ -182,12 +207,14 @@ namespace SA.Layers
                 };
 
                 var anyVelocity = false;
+                ushort validMask = 0;
                 for (var b = 0; b < count; b++)
                 {
-                    var boneIndex = b < blob.BoneIndices.Length ? blob.BoneIndices[b] : -1;
-                    var body = FindBody(bodies, boneIndex, b);
+                    var boneIndex = blob.BoneIndices[b];
+                    var body = FindBodyExact(bodies, boneIndex);
                     if (body == Entity.Null)
                         continue;
+                    validMask |= (ushort)(1u << b);
                     GetBodyPose(body, TransformLookup, WorldLookup, out var bPos, out _);
                     var local = MotionPoseSampler.ToPlanarRootLocal(bPos, pelvisPos, yaw);
                     query.SetPosition(b, local);
@@ -198,6 +225,9 @@ namespace SA.Layers
                         anyVelocity = true;
                     }
                 }
+                if (validMask == 0u)
+                    return;
+                query.ValidBoneMask = validMask;
                 if (anyVelocity)
                     query.HasVelocities = 1;
 
@@ -225,9 +255,13 @@ namespace SA.Layers
                 cfg.Triggered = 1;
                 cfg.MotionlessTimer = 0f;
                 board.RagdollOverride = 0;
+                board.RecoveryActive = 1;
+                board.RecoveryClip = clip;
+                board.RecoveryLayer = cfg.TargetLayer;
                 if (cfg.TargetLayer == (byte)AnimationLayerSlot.Locomotion)
                 {
                     board.ActiveClipIndex = match.ClipIndex;
+                    board.ActiveCandidateIndex = -1;
                     board.ActiveClipTime = match.ClipTimeSeconds;
                     board.ActiveMirrored = 0;
                     board.SearchTimer = math.max(board.SearchTimer, blend);
@@ -257,16 +291,24 @@ namespace SA.Layers
                 Upsert(ref commands, entry);
             }
 
-            static Entity FindBody(in DynamicBuffer<RagdollBody> bodies, int boneIndex, int fallbackIndex)
+            static bool HasPendingCommand(in DynamicBuffer<LayerCommand> commands, byte layer, ClipId clip)
             {
-                if (boneIndex >= 0)
+                for (var i = 0; i < commands.Length; i++)
                 {
-                    for (var i = 0; i < bodies.Length; i++)
-                        if (bodies[i].BoneIndex == boneIndex)
-                            return bodies[i].Body;
+                    var cmd = commands[i];
+                    if ((byte)cmd.Slot == layer && cmd.Clip.Index == clip.Index && cmd.Active != 0 && cmd.CommandToken != cmd.AppliedToken)
+                        return true;
                 }
-                if ((uint)fallbackIndex < (uint)bodies.Length)
-                    return bodies[fallbackIndex].Body;
+                return false;
+            }
+
+            static Entity FindBodyExact(in DynamicBuffer<RagdollBody> bodies, int boneIndex)
+            {
+                if (boneIndex < 0)
+                    return Entity.Null;
+                for (var i = 0; i < bodies.Length; i++)
+                    if (bodies[i].BoneIndex == boneIndex)
+                        return bodies[i].Body;
                 return Entity.Null;
             }
 

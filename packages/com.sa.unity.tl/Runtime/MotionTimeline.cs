@@ -507,6 +507,10 @@ namespace SA.Tl
         public float3 AnchoredLocalOffset;
         public float3 AnchoredEulerDegrees;
         public byte AnchoredWatchLayer;
+        public float3 LastAppliedPosition;
+        public quaternion LastAppliedRotation;
+        public byte LastAppliedLayer;
+        public int LastAppliedClipIndex;
 
         public bool TryConsume()
         {
@@ -522,23 +526,50 @@ namespace SA.Tl
             || math.any(AnchoredEulerDegrees != eulerDegrees)
             || AnchoredWatchLayer != watchLayer;
 
-        public void MarkWarpOwned(in float3 localOffset, in float3 eulerDegrees, byte watchLayer)
+        public bool StillOwnsTarget(in float3 curPos, in quaternion curRot, byte curLayer, int curClipIndex) =>
+            OwnsWarpTarget
+            && math.distancesq(curPos, LastAppliedPosition) <= 1e-8f
+            && math.abs(math.dot(curRot.value, LastAppliedRotation.value)) >= 1f - 1e-5f
+            && curLayer == LastAppliedLayer
+            && curClipIndex == LastAppliedClipIndex;
+
+        public void RecordApplied(
+            in float3 localOffset,
+            in float3 eulerDegrees,
+            byte watchLayer,
+            in float3 appliedPos,
+            in quaternion appliedRot,
+            int appliedClipIndex)
         {
             OwnsWarpTarget = true;
             AnchoredLocalOffset = localOffset;
             AnchoredEulerDegrees = eulerDegrees;
             AnchoredWatchLayer = watchLayer;
+            LastAppliedPosition = appliedPos;
+            LastAppliedRotation = appliedRot;
+            LastAppliedLayer = watchLayer;
+            LastAppliedClipIndex = appliedClipIndex;
         }
 
-        public bool TryReleaseWarpOwnership()
+        public void ClearOwnership()
         {
-            if (!OwnsWarpTarget)
-                return false;
             OwnsWarpTarget = false;
             AnchoredLocalOffset = float3.zero;
             AnchoredEulerDegrees = float3.zero;
             AnchoredWatchLayer = 0;
-            return true;
+            LastAppliedPosition = float3.zero;
+            LastAppliedRotation = quaternion.identity;
+            LastAppliedLayer = 0;
+            LastAppliedClipIndex = -1;
+        }
+
+        public bool TryReleaseWarpOwnership(in float3 curPos, in quaternion curRot, byte curLayer, int curClipIndex)
+        {
+            if (!OwnsWarpTarget)
+                return false;
+            var owned = StillOwnsTarget(curPos, curRot, curLayer, curClipIndex);
+            ClearOwnership();
+            return owned;
         }
     }
 }

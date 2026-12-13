@@ -1,6 +1,8 @@
 using System;
 using SA.Animation;
 using SA.Editor;
+using SA.IK;
+using SA.Reactions;
 using SA.Tl;
 using Unity.Collections;
 using Unity.Entities;
@@ -32,6 +34,7 @@ namespace SA.Layers.Editor
         public float PoseVelocityWeight;
         public float PoseMainFlagPenalty;
         public float PoseLimbFlagPenalty;
+        public byte EnableFootLock;
         public byte HasMotionDatabase;
         public byte HasPoseRecovery;
     }
@@ -131,18 +134,6 @@ namespace SA.Layers.Editor
                 AddComponent(entity, new TimelineMotionWarpState());
             }
 
-            if (authoring.EnableFootLock)
-            {
-                AddComponent(entity, new FootLockConfig
-                {
-                    Params = authoring.FootLock.SpeedLockThreshold > 0f ? authoring.FootLock : FootLockParams.Default,
-                    LeftFootConstraintIndex = 0,
-                    RightFootConstraintIndex = 1,
-                    Enabled = 1
-                });
-                AddComponent(entity, new FootLockState());
-            }
-
             var hasMm = mm != null && mm.Clips != null && mm.Clips.Count > 0;
             var hasPose = poseRec != null && poseRec.Entries != null && poseRec.Entries.Count > 0;
 
@@ -156,7 +147,9 @@ namespace SA.Layers.Editor
                 SampleRateHz = mm != null && mm.SampleRateHz > 1f ? mm.SampleRateHz : 30f,
                 Horizons = mm != null && mm.Horizons.z > 0f ? new float3(mm.Horizons.x, mm.Horizons.y, mm.Horizons.z) : new float3(0.2f, 0.4f, 0.6f),
                 LeafSize = mm != null && mm.LeafSize > 0 ? mm.LeafSize : 16,
-                FootLock = mm != null && mm.FootLock.SpeedLockThreshold > 0f ? mm.FootLock : FootLockParams.Default,
+                FootLock = authoring.FootLock.SpeedLockThreshold > 0f
+                    ? authoring.FootLock
+                    : (mm != null && mm.FootLock.SpeedLockThreshold > 0f ? mm.FootLock : FootLockParams.Default),
                 DatabaseWeights = mm != null && (mm.Weights.TrajectoryPosition > 0f || mm.Weights.FootPosition > 0f) ? mm.Weights : MotionDatabaseWeights.Default,
                 QueryIntervalSeconds = authoring.QueryIntervalSeconds > 0f ? authoring.QueryIntervalSeconds : 0.08f,
                 PoseVelToleranceSq = poseRec != null && poseRec.VelToleranceSq > 0f ? poseRec.VelToleranceSq : 0.20f,
@@ -168,6 +161,7 @@ namespace SA.Layers.Editor
                 PoseVelocityWeight = poseRec != null && poseRec.VelocityWeight >= 0f ? poseRec.VelocityWeight : 0.25f,
                 PoseMainFlagPenalty = poseRec != null && poseRec.MainFlagPenalty > 0f ? poseRec.MainFlagPenalty : 25f,
                 PoseLimbFlagPenalty = poseRec != null && poseRec.LimbFlagPenalty > 0f ? poseRec.LimbFlagPenalty : 2f,
+                EnableFootLock = authoring.EnableFootLock ? (byte)1 : (byte)0,
                 HasMotionDatabase = hasMm ? (byte)1 : (byte)0,
                 HasPoseRecovery = hasPose ? (byte)1 : (byte)0
             };
@@ -272,6 +266,9 @@ namespace SA.Layers.Editor
                 var rigBones = ResolveRigBones(ref rig, data);
                 ecb.AddComponent(entity, rigBones);
 
+                if (data.EnableFootLock != 0)
+                    BakeFootLock(entity, ref rig, rigBones, data, ecb);
+
                 var clipSpan = clipBuffer.AsNativeArray().AsReadOnlySpan();
 
                 if (data.HasMotionDatabase != 0 && EntityManager.HasBuffer<LayeredMotionSpecBake>(entity))
@@ -365,14 +362,7 @@ namespace SA.Layers.Editor
                             }
                         }
                         if (boneIndices.Length == 0)
-                        {
-                            TryAddBone(ref boneIndices, rigBones.PelvisBone);
-                            TryAddBone(ref boneIndices, rigBones.ChestBone);
-                            TryAddBone(ref boneIndices, rigBones.LeftFootBone);
-                            TryAddBone(ref boneIndices, rigBones.RightFootBone);
-                            for (var i = 0; i < rig.Bones.Length && boneIndices.Length < PoseFeature14.MaxBones; i++)
-                                TryAddBone(ref boneIndices, i);
-                        }
+                            ResolveValidatedPoseBones(entity, ref rig, rigBones, ref boneIndices);
 
                         if (specs.Length > 0 && boneIndices.Length > 0)
                         {
@@ -405,6 +395,7 @@ namespace SA.Layers.Editor
                                     AngVelToleranceSq = data.PoseAngVelToleranceSq > 0f ? data.PoseAngVelToleranceSq : 0.50f,
                                     MotionlessSeconds = data.PoseMotionlessSeconds > 0f ? data.PoseMotionlessSeconds : 0.60f,
                                     BlendSeconds = data.PoseBlendSeconds > 0f ? data.PoseBlendSeconds : 0.25f,
+                                    RecoveryHandoffPhase = 0.95f,
                                     TargetLayer = 0,
                                     Enabled = 1
                                 });
@@ -420,6 +411,187 @@ namespace SA.Layers.Editor
             }
 
             ecb.Playback(EntityManager);
+        }
+
+        void BakeFootLock(
+            Entity entity,
+            ref RigBlob rig,
+            in MotionRigBones rigBones,
+            in LayeredCharacterBakeData data,
+            EntityCommandBuffer ecb)
+        {
+            var footParams = data.FootLock.SpeedLockThreshold > 0f ? data.FootLock : FootLockParams.Default;
+            var hasCpu = EntityManager.HasComponent<CpuEngine>(entity) && EntityManager.HasBuffer<BoneEntity>(entity);
+            DynamicBuffer<BoneEntity> boneEntities = hasCpu ? EntityManager.GetBuffer<BoneEntity>(entity) : default;
+
+            if (!hasCpu
+                || !TryResolveLegChain(ref rig, boneEntities, rigBones.LeftFootBone, rigBones.RootBone, rigBones.PelvisBone, out var lUpper, out var lMid, out var lEnd)
+                || !TryResolveLegChain(ref rig, boneEntities, rigBones.RightFootBone, rigBones.RootBone, rigBones.PelvisBone, out var rUpper, out var rMid, out var rEnd))
+            {
+                Debug.LogWarning("SA.Layers: EnableFootLock requires Engine.Cpu (BoneEntity buffer) and 3-bone left and right leg chains; FootLock disabled.");
+                ecb.AddComponent(entity, new FootLockConfig
+                {
+                    Params = footParams,
+                    LeftFootConstraintIndex = -1,
+                    RightFootConstraintIndex = -1,
+                    Enabled = 0
+                });
+                return;
+            }
+
+            if (!EntityManager.HasComponent<IKEnabled>(entity))
+                ecb.AddComponent<IKEnabled>(entity);
+
+            var hadBuffer = EntityManager.HasBuffer<TwoBoneConstraint>(entity);
+            var existing = hadBuffer ? EntityManager.GetBuffer<TwoBoneConstraint>(entity) : default;
+            var leftIdx = hadBuffer ? FindChainIndex(existing, lUpper, lMid, lEnd) : -1;
+            var rightIdx = hadBuffer ? FindChainIndex(existing, rUpper, rMid, rEnd) : -1;
+
+            if (!hadBuffer || leftIdx < 0 || rightIdx < 0)
+            {
+                var outBuf = hadBuffer ? ecb.SetBuffer<TwoBoneConstraint>(entity) : ecb.AddBuffer<TwoBoneConstraint>(entity);
+                if (hadBuffer)
+                {
+                    for (var i = 0; i < existing.Length; i++)
+                        outBuf.Add(existing[i]);
+                }
+                if (leftIdx < 0)
+                {
+                    leftIdx = outBuf.Length;
+                    outBuf.Add(new TwoBoneConstraint
+                    {
+                        Upper = lUpper,
+                        Middle = lMid,
+                        End = lEnd,
+                        Target = Entity.Null,
+                        Pole = Entity.Null,
+                        Weight = 0f
+                    });
+                }
+                if (rightIdx < 0)
+                {
+                    rightIdx = outBuf.Length;
+                    outBuf.Add(new TwoBoneConstraint
+                    {
+                        Upper = rUpper,
+                        Middle = rMid,
+                        End = rEnd,
+                        Target = Entity.Null,
+                        Pole = Entity.Null,
+                        Weight = 0f
+                    });
+                }
+            }
+
+            ecb.AddComponent(entity, new FootLockConfig
+            {
+                Params = footParams,
+                LeftFootConstraintIndex = leftIdx,
+                RightFootConstraintIndex = rightIdx,
+                Enabled = 1
+            });
+            ecb.AddComponent(entity, new FootLockState());
+        }
+
+        static bool TryResolveLegChain(
+            ref RigBlob rig,
+            DynamicBuffer<BoneEntity> boneEntities,
+            int footBoneIdx,
+            int rootBoneIdx,
+            int pelvisBoneIdx,
+            out Entity upper,
+            out Entity mid,
+            out Entity end)
+        {
+            upper = Entity.Null;
+            mid = Entity.Null;
+            end = Entity.Null;
+            if ((uint)footBoneIdx >= (uint)rig.Bones.Length || (uint)footBoneIdx >= (uint)boneEntities.Length)
+                return false;
+            var midIdx = rig.Bones[footBoneIdx].Parent;
+            if ((uint)midIdx >= (uint)rig.Bones.Length || (uint)midIdx >= (uint)boneEntities.Length)
+                return false;
+            var upperIdx = rig.Bones[midIdx].Parent;
+            if ((uint)upperIdx >= (uint)rig.Bones.Length || (uint)upperIdx >= (uint)boneEntities.Length)
+                return false;
+            if (upperIdx == rootBoneIdx || upperIdx == pelvisBoneIdx || midIdx == rootBoneIdx || midIdx == pelvisBoneIdx)
+                return false;
+            upper = boneEntities[upperIdx].Value;
+            mid = boneEntities[midIdx].Value;
+            end = boneEntities[footBoneIdx].Value;
+            return upper != Entity.Null && mid != Entity.Null && end != Entity.Null;
+        }
+
+        static int FindChainIndex(DynamicBuffer<TwoBoneConstraint> constraints, Entity upper, Entity mid, Entity end)
+        {
+            for (var i = 0; i < constraints.Length; i++)
+            {
+                var c = constraints[i];
+                if (c.Upper == upper && c.Middle == mid && c.End == end)
+                    return i;
+            }
+            return -1;
+        }
+
+        void ResolveValidatedPoseBones(
+            Entity entity,
+            ref RigBlob rig,
+            in MotionRigBones rigBones,
+            ref NativeList<int> boneIndices)
+        {
+            if (EntityManager.HasBuffer<RagdollRoleSpec>(entity) && EntityManager.HasBuffer<BoneEntity>(entity))
+            {
+                var specs = EntityManager.GetBuffer<RagdollRoleSpec>(entity);
+                var bones = EntityManager.GetBuffer<BoneEntity>(entity);
+                for (var role = 0; role < 15 && boneIndices.Length < PoseFeature14.MaxBones; role++)
+                {
+                    for (var i = 0; i < specs.Length; i++)
+                    {
+                        if (specs[i].Role != role)
+                            continue;
+                        var idx = FindBoneEntityIndex(bones, specs[i].Bone);
+                        TryAddBone(ref boneIndices, idx);
+                        break;
+                    }
+                }
+            }
+
+            if (boneIndices.Length > 0)
+                return;
+
+            TryAddBone(ref boneIndices, rigBones.PelvisBone);
+            TryAddBone(ref boneIndices, rigBones.ChestBone);
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "Head", "Neck"));
+            TryAddBone(ref boneIndices, rigBones.LeftFootBone);
+            TryAddBone(ref boneIndices, rigBones.RightFootBone);
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "LeftUpperLeg", "L_Thigh", "Thigh_L"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "LeftLowerLeg", "L_Calf", "Shin_L"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "RightUpperLeg", "R_Thigh", "Thigh_R"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "RightLowerLeg", "R_Calf", "Shin_R"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "LeftUpperArm", "L_UpperArm", "UpperArm_L"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "LeftForearm", "LeftLowerArm", "L_Forearm"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "LeftHand", "L_Hand", "Hand_L"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "RightUpperArm", "R_UpperArm", "UpperArm_R"));
+            TryAddBone(ref boneIndices, FindFirstBoneByNames(ref rig, "RightHand", "R_Hand", "Hand_R"));
+        }
+
+        static int FindBoneEntityIndex(DynamicBuffer<BoneEntity> bones, Entity target)
+        {
+            if (target == Entity.Null)
+                return -1;
+            for (var i = 0; i < bones.Length; i++)
+                if (bones[i].Value == target)
+                    return i;
+            return -1;
+        }
+
+        static int FindFirstBoneByNames(ref RigBlob rig, string a, string b = null, string c = null)
+        {
+            var idx = FindBoneByHash(ref rig, LayeredCharacterBaker.HashName(a));
+            if (idx >= 0) return idx;
+            idx = FindBoneByHash(ref rig, LayeredCharacterBaker.HashName(b));
+            if (idx >= 0) return idx;
+            return FindBoneByHash(ref rig, LayeredCharacterBaker.HashName(c));
         }
 
         static MotionRigBones ResolveRigBones(ref RigBlob rig, in LayeredCharacterBakeData data)

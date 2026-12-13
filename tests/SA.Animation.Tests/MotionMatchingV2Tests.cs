@@ -52,6 +52,12 @@ namespace SA.Animation.Tests
             Assert.Equal(0.14f, mirrored.RightFootPos.X, 6);
             Assert.Equal(0.02f, mirrored.RightFootPos.Y, 6);
             Assert.Equal(0.41f, mirrored.RightFootPos.Z, 6);
+            Assert.Equal(0.08f, mirrored.LeftFootVel.X, 6);
+            Assert.Equal(-0.22f, mirrored.LeftFootVel.Y, 6);
+            Assert.Equal(0.6f, mirrored.LeftFootVel.Z, 6);
+            Assert.Equal(-0.11f, mirrored.RightFootVel.X, 6);
+            Assert.Equal(0.35f, mirrored.RightFootVel.Y, 6);
+            Assert.Equal(1.8f, mirrored.RightFootVel.Z, 6);
             Assert.Equal(0.25f, mirrored.ChestDirection.X, 6);
 
             var roundTrip = MotionFeature32.Mirror(mirrored);
@@ -395,6 +401,173 @@ namespace SA.Animation.Tests
             Assert.Equal(0.3f, clamped.X, 4);
             Assert.Equal(1.2f, clamped.Y, 4);
             Assert.Equal(0.4f, clamped.Z, 4);
+
+            var snapState = default(FootAnchorState);
+            FootLockMath.UpdateAnchor(Float3.Zero, 1, 1f / 60f, cfg, ref snapState);
+            var driftedFoot = new Float3(0.24f, 0f, 0f);
+            var prevTarget = Float3.Zero;
+            for (var tick = 0; tick < 6; tick++)
+                prevTarget = FootLockMath.UpdateAnchor(driftedFoot, 0, 1f / 60f, cfg, ref snapState);
+            Assert.InRange(prevTarget.X, 0.19f, 0.21f);
+            var replanted = FootLockMath.UpdateAnchor(driftedFoot, 1, 1f / 60f, cfg, ref snapState);
+            Assert.Equal(prevTarget.X, replanted.X, 3);
+            Assert.Equal(1f, snapState.LockWeight, 5);
+        }
+
+        [Fact]
+        public void BuildBvhHandlesAsymmetricClipBoundariesAndShortCallerSpans()
+        {
+            const int frameCount = 288;
+            var raw = new MotionFeature32[frameCount];
+            var meta = new MotionFrameMeta[frameCount];
+            var clipPattern = new[] { 1, 16, 1 };
+            var cursor = 0;
+            var clipId = 0;
+            while (cursor < frameCount)
+            {
+                var len = clipPattern[clipId % 3];
+                for (var k = 0; k < len && cursor < frameCount; k++)
+                {
+                    raw[cursor] = new MotionFeature32
+                    {
+                        TrajPosNear = new Float2(cursor * 0.01f, clipId * 0.2f),
+                        TrajPosFar = new Float2(cursor * 0.03f, 1f + clipId * 0.1f),
+                        PlanarVelocity = new Float2(clipId % 5 - 2f, 2f + (k % 3) * 0.5f),
+                        ChestDirection = new Float3(0f, 0f, 1f)
+                    };
+                    meta[cursor] = new MotionFrameMeta
+                    {
+                        ClipIndex = clipId,
+                        ClipTimeSeconds = k / 30f,
+                        NormalizedPhase = len > 1 ? k / (float)(len - 1) : 0f,
+                        Tags = 1u | (1u << (clipId % 4))
+                    };
+                    cursor++;
+                }
+                clipId++;
+            }
+            Assert.Equal(48, clipId);
+
+            MotionDatabaseCore.ComputeStats(raw, meta, out var mean, out var invStd);
+            var standardized = new MotionFeature32[frameCount];
+            MotionDatabaseCore.StandardizeAll(raw, mean, invStd, standardized);
+
+            var fullCap = MotionDatabaseCore.MaxBvhNodes(frameCount, 16);
+            var fullNodes = new MotionBvhNode[fullCap];
+            var fullUsed = MotionDatabaseCore.BuildBvh(standardized, meta, fullNodes, 16);
+            Assert.True(fullUsed > 0 && fullUsed <= fullCap);
+
+            int[] shortCapacities = { 1, 2, 3, 5, 17, 50, 80 };
+            foreach (var cap in shortCapacities)
+            {
+                var shortNodes = new MotionBvhNode[cap];
+                var used = MotionDatabaseCore.BuildBvh(standardized, meta, shortNodes, 16);
+                Assert.True(used >= 1 && used <= cap);
+
+                for (var q = 0; q < 24; q++)
+                {
+                    var probe = raw[(q * 11 + 5) % frameCount];
+                    probe.TrajPosNear = probe.TrajPosNear + new Float2(0.02f * (q % 3 - 1), -0.03f);
+                    var req = q % 3 == 0 ? 1u : (1u | (1u << (q % 4)));
+                    var lin = MotionDatabaseCore.SearchLinear(probe, standardized, meta, mean, invStd, MotionDatabaseWeights.Default, req);
+                    var bvh = MotionDatabaseCore.SearchBvh(probe, standardized, meta, new ReadOnlySpan<MotionBvhNode>(shortNodes, 0, used), mean, invStd, MotionDatabaseWeights.Default, req);
+                    Assert.Equal(lin.Found, bvh.Found);
+                    Assert.Equal(lin.CandidateIndex, bvh.CandidateIndex);
+                    Assert.Equal(lin.Cost, bvh.Cost, 5);
+                }
+            }
+        }
+
+        [Fact]
+        public void MotionSearchEnforcesIndependentTieBreakContinueBonusAndPoseScoring()
+        {
+            var raw = new MotionFeature32[4];
+            var meta = new MotionFrameMeta[4];
+            raw[0] = new MotionFeature32 { PlanarVelocity = new Float2(0f, 5f), ChestDirection = new Float3(0f, 0f, 1f) };
+            meta[0] = new MotionFrameMeta { ClipIndex = 0, ClipTimeSeconds = 0.2f, Tags = 1u };
+
+            raw[1] = new MotionFeature32 { PlanarVelocity = new Float2(0f, 2f), ChestDirection = new Float3(0f, 0f, 1f) };
+            meta[1] = new MotionFrameMeta { ClipIndex = 1, ClipTimeSeconds = 0.2f, Tags = 1u };
+
+            raw[2] = raw[1];
+            meta[2] = new MotionFrameMeta { ClipIndex = 2, ClipTimeSeconds = 0.2f, Tags = 1u };
+
+            raw[3] = new MotionFeature32 { PlanarVelocity = new Float2(0f, 2.25f), ChestDirection = new Float3(0f, 0f, 1f) };
+            meta[3] = new MotionFrameMeta { ClipIndex = 3, ClipTimeSeconds = 0.3f, Tags = 1u };
+
+            var mean = MotionFeature32.Fill(0f);
+            var invStd = MotionFeature32.Fill(1f);
+            var std = new MotionFeature32[4];
+            MotionDatabaseCore.StandardizeAll(raw, mean, invStd, std);
+            var nodes = new MotionBvhNode[MotionDatabaseCore.MaxBvhNodes(4, 1)];
+            var used = MotionDatabaseCore.BuildBvh(std, meta, nodes, 1);
+            var bvhSpan = new ReadOnlySpan<MotionBvhNode>(nodes, 0, used);
+            var weights = MotionDatabaseWeights.Default;
+
+            var tieQuery = new MotionFeature32 { PlanarVelocity = new Float2(0f, 2f), ChestDirection = new Float3(0f, 0f, 1f) };
+            var tieLin = MotionDatabaseCore.SearchLinear(tieQuery, std, meta, mean, invStd, weights);
+            var tieBvh = MotionDatabaseCore.SearchBvh(tieQuery, std, meta, bvhSpan, mean, invStd, weights);
+            Assert.Equal(1, tieLin.CandidateIndex);
+            Assert.Equal(1, tieBvh.CandidateIndex);
+
+            var bonusQuery = new MotionFeature32 { PlanarVelocity = new Float2(0f, 2.1f), ChestDirection = new Float3(0f, 0f, 1f) };
+            var noCont = MotionDatabaseCore.SearchBvh(bonusQuery, std, meta, bvhSpan, mean, invStd, weights, currentClipIndex: -1);
+            Assert.Equal(1, noCont.CandidateIndex);
+
+            var withCont = MotionDatabaseCore.SearchBvh(bonusQuery, std, meta, bvhSpan, mean, invStd, weights, currentClipIndex: 3, currentTimeSeconds: 0.25f, currentMirrored: 0);
+            Assert.Equal(3, withCont.CandidateIndex);
+
+            var wrongMirror = MotionDatabaseCore.SearchBvh(bonusQuery, std, meta, bvhSpan, mean, invStd, weights, currentClipIndex: 3, currentTimeSeconds: 0.25f, currentMirrored: 1);
+            Assert.Equal(1, wrongMirror.CandidateIndex);
+
+            var sameFlagsQuery = new PoseFeature14
+            {
+                BoneCount = 2,
+                MainFlags = StandardPoseMainFlags.LyingBack,
+                LimbFlags = StandardPoseLimbFlags.LeftArmUp
+            };
+            sameFlagsQuery.SetPosition(0, new Float3(0f, 0f, 0f));
+            sameFlagsQuery.SetPosition(1, new Float3(0f, 0.5f, 0f));
+
+            var sameFlagsDb = new PoseFeature14[2];
+            sameFlagsDb[0] = sameFlagsQuery;
+            sameFlagsDb[0].ClipIndex = 0;
+            sameFlagsDb[0].SetPosition(1, new Float3(0f, 1.0f, 0f));
+            sameFlagsDb[1] = sameFlagsQuery;
+            sameFlagsDb[1].ClipIndex = 1;
+            sameFlagsDb[1].SetPosition(1, new Float3(0f, 0.6f, 0f));
+
+            var posWin = PoseMatch.Search(sameFlagsQuery, sameFlagsDb);
+            Assert.Equal(1, posWin.CandidateIndex);
+            Assert.True(posWin.Cost > 0f);
+
+            var armDb = new PoseFeature14[2];
+            armDb[0] = sameFlagsQuery;
+            armDb[0].LimbFlags = StandardPoseLimbFlags.RightArmUp;
+            armDb[0].ClipIndex = 0;
+            armDb[1] = sameFlagsQuery;
+            armDb[1].LimbFlags = StandardPoseLimbFlags.LeftArmUp;
+            armDb[1].ClipIndex = 1;
+
+            var armWin = PoseMatch.Search(sameFlagsQuery, armDb);
+            Assert.Equal(1, armWin.CandidateIndex);
+            Assert.Equal(0f, armWin.Cost, 6);
+
+            var maskQuery = sameFlagsQuery;
+            maskQuery.ValidBoneMask = 1;
+            var maskDb = new PoseFeature14[2];
+            maskDb[0] = sameFlagsQuery;
+            maskDb[0].ClipIndex = 0;
+            maskDb[0].SetPosition(0, new Float3(1f, 0f, 0f));
+            maskDb[0].SetPosition(1, new Float3(0f, 0.5f, 0f));
+            maskDb[1] = sameFlagsQuery;
+            maskDb[1].ClipIndex = 1;
+            maskDb[1].SetPosition(0, new Float3(0f, 0f, 0f));
+            maskDb[1].SetPosition(1, new Float3(99f, 99f, 99f));
+
+            var maskWin = PoseMatch.Search(maskQuery, maskDb);
+            Assert.Equal(1, maskWin.CandidateIndex);
+            Assert.Equal(0f, maskWin.Cost, 6);
         }
     }
 }

@@ -94,11 +94,13 @@ namespace SA.Layers
                     if (clip.RigId != rig.Id || clip.Duration <= 1e-4f || clip.FrameCount < 1)
                         continue;
 
+                    var authoredMirror = clips[spec.ClipIndex].Mirror;
                     var passes = spec.AllowMirror != 0 && canMirror ? 2 : 1;
                     for (var pass = 0; pass < passes; pass++)
                     {
-                        var mirror = pass == 1;
-                        AppendClipFrames(ref rig, ref clip, spec, bones, footCfg, horizons, hz, dt, mirror, ref rawList, ref metaList);
+                        var playbackMirror = pass == 1;
+                        var sampleMirror = canMirror && (playbackMirror != authoredMirror);
+                        AppendClipFrames(ref rig, ref clip, spec, bones, footCfg, horizons, hz, dt, sampleMirror, playbackMirror, ref rawList, ref metaList);
                     }
                 }
 
@@ -181,7 +183,8 @@ namespace SA.Layers
             in float3 horizons,
             float hz,
             float dt,
-            bool mirror,
+            bool sampleMirror,
+            bool playbackMirror,
             ref NativeList<MotionFeature32> rawList,
             ref NativeList<MotionFrameMeta> metaList)
         {
@@ -191,13 +194,13 @@ namespace SA.Layers
             var loop = spec.Looping != 0;
 
             var rootStart = bones.RootBone >= 0
-                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, 0f, mirror)
+                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, 0f, sampleMirror)
                 : PoseAlgebra.Affine(BonePose.Identity);
             var rootMid = bones.RootBone >= 0
-                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, lastClipFrame * 0.5f, mirror)
+                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, lastClipFrame * 0.5f, sampleMirror)
                 : PoseAlgebra.Affine(BonePose.Identity);
             var rootEnd = bones.RootBone >= 0
-                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, lastClipFrame, mirror)
+                ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, lastClipFrame, sampleMirror)
                 : PoseAlgebra.Affine(BonePose.Identity);
 
             var rootStartYaw = MotionPoseSampler.PlanarHeadingRadians(rootStart);
@@ -227,7 +230,7 @@ namespace SA.Layers
                 var velSign = forwardDiff ? -1f : 1f;
 
                 var rootCur = bones.RootBone >= 0
-                    ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, frameCur, mirror)
+                    ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, frameCur, sampleMirror)
                     : PoseAlgebra.Affine(BonePose.Identity);
                 var rootPosCur = bones.RootBone >= 0 ? rootCur.c3 : float3.zero;
                 var rootYawCur = bones.RootBone >= 0 ? MotionPoseSampler.PlanarHeadingRadians(rootCur) : 0f;
@@ -243,42 +246,42 @@ namespace SA.Layers
 
                 if (bones.LeftFootBone >= 0)
                 {
-                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.LeftFootBone, frameCur, mirror);
+                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.LeftFootBone, frameCur, sampleMirror);
                     lWorldY = mCur.c3.y;
                     lPos = MotionPoseSampler.ToPlanarRootLocal(mCur.c3, rootPosCur, rootYawCur);
                     if (hasDiff)
                     {
-                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.LeftFootBone, frameOther, mirror);
+                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.LeftFootBone, frameOther, sampleMirror);
                         var otherPos = MotionPoseSampler.ToPlanarRootLocal(mOther.c3, rootPosCur, rootYawCur);
                         lVel = (lPos - otherPos) * (velSign / dtSample);
                     }
                 }
                 if (bones.RightFootBone >= 0)
                 {
-                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RightFootBone, frameCur, mirror);
+                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RightFootBone, frameCur, sampleMirror);
                     rWorldY = mCur.c3.y;
                     rPos = MotionPoseSampler.ToPlanarRootLocal(mCur.c3, rootPosCur, rootYawCur);
                     if (hasDiff)
                     {
-                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RightFootBone, frameOther, mirror);
+                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RightFootBone, frameOther, sampleMirror);
                         var otherPos = MotionPoseSampler.ToPlanarRootLocal(mOther.c3, rootPosCur, rootYawCur);
                         rVel = (rPos - otherPos) * (velSign / dtSample);
                     }
                 }
                 if (bones.PelvisBone >= 0)
                 {
-                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.PelvisBone, frameCur, mirror);
+                    var mCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.PelvisBone, frameCur, sampleMirror);
                     var pCur = MotionPoseSampler.ToPlanarRootLocal(mCur.c3, rootPosCur, rootYawCur);
                     if (hasDiff)
                     {
-                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.PelvisBone, frameOther, mirror);
+                        var mOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.PelvisBone, frameOther, sampleMirror);
                         var pOther = MotionPoseSampler.ToPlanarRootLocal(mOther.c3, rootPosCur, rootYawCur);
                         hVel = (pCur - pOther) * (velSign / dtSample);
                     }
                 }
                 if (bones.ChestBone >= 0)
                 {
-                    var cMat = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.ChestBone, frameCur, mirror);
+                    var cMat = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.ChestBone, frameCur, sampleMirror);
                     var d = MotionPoseSampler.RotateDirToPlanarRootLocal(cMat.c2, rootYawCur);
                     var len = d.Length;
                     chestDir = len > 1e-4f ? d / len : new Float3(0f, 0f, 1f);
@@ -290,13 +293,13 @@ namespace SA.Layers
 
                 if (hasRootMotion)
                 {
-                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.x, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, mirror, out trajPosNear, out trajDirNear);
-                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.y, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, mirror, out trajPosMid, out trajDirMid);
-                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.z, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, mirror, out trajPosFar, out trajDirFar);
+                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.x, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, sampleMirror, out trajPosNear, out trajDirNear);
+                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.y, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, sampleMirror, out trajPosMid, out trajDirMid);
+                    SampleRootFuture(ref rig, ref clip, bones.RootBone, t, horizons.z, loop, rootPosCur, rootYawCur, rootStart.c3, rootStartYaw, loopDispLocal, loopYawDelta, sampleMirror, out trajPosFar, out trajDirFar);
 
                     if (hasDiff)
                     {
-                        var rootOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, frameOther, mirror);
+                        var rootOther = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, frameOther, sampleMirror);
                         var rootDelta = MotionPoseSampler.ToPlanarRootLocal(rootOther.c3, rootPosCur, rootYawCur);
                         planarVel = new Float2(-rootDelta.X * (velSign / dtSample), -rootDelta.Z * (velSign / dtSample));
                     }
@@ -309,7 +312,7 @@ namespace SA.Layers
                 {
                     var v = spec.FallbackPlanarVelocity;
                     var w = spec.FallbackTurnRateRadians;
-                    if (mirror)
+                    if (sampleMirror)
                     {
                         v.x = -v.x;
                         w = -w;
@@ -322,7 +325,9 @@ namespace SA.Layers
                         hVel = new Float3(planarVel.X, hVel.Y, planarVel.Y);
                 }
 
-                var flags = mirror ? MotionFrameFlags.Mirrored : MotionFrameFlags.None;
+                var flags = playbackMirror ? MotionFrameFlags.Mirrored : MotionFrameFlags.None;
+                if (!loop)
+                    flags |= MotionFrameFlags.NonLooping;
                 var hasGroundRoot = bones.RootBone >= 0 && bones.RootBone != bones.PelvisBone;
                 if (bones.LeftFootBone >= 0)
                 {
@@ -481,6 +486,7 @@ namespace SA.Layers
             var hz = sampleRateHz > 1f ? sampleRateHz : 30f;
             var dt = 1f / hz;
             var sampledBones = math.min(boneIndices.Length, PoseFeature14.MaxBones);
+            var canMirror = rig.Mirror.Length == rig.Bones.Length && rig.Bones.Length > 0;
             var list = new NativeList<PoseFeature14>(64, Allocator.Temp);
 
             try
@@ -495,6 +501,7 @@ namespace SA.Layers
                     if (clip.RigId != rig.Id || clip.Duration <= 1e-4f || clip.FrameCount < 1)
                         continue;
 
+                    var sampleMirror = canMirror && clips[spec.ClipIndex].Mirror;
                     var lastClipFrame = math.max(0, clip.FrameCount - 1);
                     var count = spec.EntryPointOnly != 0 ? 1 : math.max(1, (int)math.floor(clip.Duration * hz + 1e-4f));
                     for (var f = 0; f < count; f++)
@@ -506,7 +513,7 @@ namespace SA.Layers
                         var dtPrev = math.max(1e-4f, t - math.max(0f, t - dt));
 
                         var rootBone = sampledBones > 0 && boneIndices[0] >= 0 ? boneIndices[0] : 0;
-                        var rootMat = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, rootBone, frame, false);
+                        var rootMat = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, rootBone, frame, sampleMirror);
                         var rootPos = rootMat.c3;
                         var rootYaw = MotionPoseSampler.PlanarHeadingRadians(rootMat);
 
@@ -527,12 +534,12 @@ namespace SA.Layers
                             var bIdx = boneIndices[b];
                             if ((uint)bIdx >= (uint)rig.Bones.Length)
                                 continue;
-                            var matCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bIdx, frame, false);
+                            var matCur = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bIdx, frame, sampleMirror);
                             var relCur = MotionPoseSampler.ToPlanarRootLocal(matCur.c3, rootPos, rootYaw);
                             entry.SetPosition(b, relCur);
                             if (f > 0)
                             {
-                                var matPrev = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bIdx, framePrev, false);
+                                var matPrev = MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bIdx, framePrev, sampleMirror);
                                 var relPrev = MotionPoseSampler.ToPlanarRootLocal(matPrev.c3, rootPos, rootYaw);
                                 entry.SetVelocity(b, (relCur - relPrev) / dtPrev);
                             }
