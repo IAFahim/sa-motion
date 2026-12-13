@@ -144,7 +144,8 @@ namespace SA.Layers
             }
 
             var hitWeight = math.max(board.HitReactionWeight, board.TimelineHitReactionWeight);
-            var resolved = LayerArbitration.ResolveWeights(requests, ragdollActive, hitWeight, board.FullBodyActionWeight);
+            var fullBodyWeight = math.max(board.FullBodyActionWeight, board.TimelineFullBodyActionWeight);
+            var resolved = LayerArbitration.ResolveWeights(requests, ragdollActive, hitWeight, fullBodyWeight);
 
             for (var i = 0; i < count; i++)
             {
@@ -171,17 +172,24 @@ namespace SA.Layers
                 var existingIdx = Playback.Find(states, layer, cmd.Clip);
                 if (existingIdx >= 0 && Playback.IsPlaying(states, layer, cmd.Clip))
                 {
-                    if (needsSeek)
+                    var wantMirror = cmd.Mirror != 0;
+                    var mirrorChanged = states[existingIdx].Mirror != wantMirror;
+                    if (needsSeek || mirrorChanged)
                     {
                         if (hasInertial && layer == 0)
                             TransitionPlayback.Inertialize(ref intents, blend);
                         var seeking = states[existingIdx];
-                        seeking.Phase = Sampling.Wrapped(cmd.TargetPhase, seeking.Wrap);
+                        if (needsSeek)
+                            seeking.Phase = Sampling.Wrapped(cmd.TargetPhase, seeking.Wrap);
+                        seeking.Mirror = wantMirror;
                         seeking.Weight = math.saturate(resolvedWeight);
                         seeking.Speed = speed;
                         states[existingIdx] = seeking;
-                        cmd.AppliedToken = cmd.CommandToken;
-                        commands[i] = cmd;
+                        if (needsSeek)
+                        {
+                            cmd.AppliedToken = cmd.CommandToken;
+                            commands[i] = cmd;
+                        }
                         SyncWarpOnSeek(entity, layer, cmd.Clip, seeking.Phase, seeking.Wrap, ref warpLookup);
                     }
                     else

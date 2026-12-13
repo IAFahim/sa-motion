@@ -2,7 +2,6 @@ using System;
 using SA.Animation;
 using Unity.Entities;
 using Unity.Mathematics;
-using Unity.Transforms;
 
 namespace SA.Layers
 {
@@ -29,9 +28,62 @@ namespace SA.Layers
         Custom0 = 1u << 10
     }
 
+    public struct MotionRigBones : IComponentData
+    {
+        public int RootBone;
+        public int PelvisBone;
+        public int LeftFootBone;
+        public int RightFootBone;
+        public int ChestBone;
+
+        public static MotionRigBones Invalid => new MotionRigBones
+        {
+            RootBone = -1,
+            PelvisBone = -1,
+            LeftFootBone = -1,
+            RightFootBone = -1,
+            ChestBone = -1
+        };
+
+        public bool HasFeet => LeftFootBone >= 0 && RightFootBone >= 0;
+    }
+
+    public struct MotionQueryBudget : IComponentData
+    {
+        public float QueryIntervalSeconds;
+        public float ForceSearchTurnRadians;
+        public float ForceSearchSpeedDelta;
+        public byte BudgetGroupCount;
+        public byte BudgetGroupIndex;
+        public uint FrameCounter;
+        public float LastSearchDesiredSpeed;
+        public float LastSearchDesiredFacing;
+        public uint LastSearchRequiredTags;
+        public uint LastSearchForbiddenTags;
+        public int LastCandidateIndex;
+
+        public static MotionQueryBudget Default => new MotionQueryBudget
+        {
+            QueryIntervalSeconds = 0.08f,
+            ForceSearchTurnRadians = 0.45f,
+            ForceSearchSpeedDelta = 1.5f,
+            BudgetGroupCount = 1,
+            BudgetGroupIndex = 0,
+            LastCandidateIndex = -1
+        };
+    }
+
     public struct MotionDatabaseBlob
     {
         public BlobArray<MotionFeatureDescriptor> Features;
+        public BlobArray<MotionFeature32> StandardizedFeatures;
+        public BlobArray<MotionFrameMeta> FrameMeta;
+        public BlobArray<MotionBvhNode> BvhNodes;
+        public MotionFeature32 Mean;
+        public MotionFeature32 InvStd;
+        public float3 Horizons;
+        public MotionRigBones RigBones;
+        public MotionDatabaseWeights DefaultWeights;
     }
 
     public struct MotionDatabaseRef : IComponentData
@@ -39,6 +91,77 @@ namespace SA.Layers
         public BlobAssetReference<MotionDatabaseBlob> Value;
         public MotionFeatureWeights Weights;
         public float QueryIntervalSeconds;
+        public MotionDatabaseWeights DatabaseWeights;
+    }
+
+    public struct PoseDatabaseBlob
+    {
+        public BlobArray<PoseFeature14> Entries;
+        public BlobArray<int> BoneIndices;
+    }
+
+    public struct PoseDatabaseRef : IComponentData
+    {
+        public BlobAssetReference<PoseDatabaseBlob> Value;
+        public float PositionWeight;
+        public float VelocityWeight;
+        public float MainFlagPenalty;
+        public float LimbFlagPenalty;
+
+        public static PoseDatabaseRef Default => new PoseDatabaseRef
+        {
+            PositionWeight = 1f,
+            VelocityWeight = 0.25f,
+            MainFlagPenalty = 25f,
+            LimbFlagPenalty = 2f
+        };
+    }
+
+    public struct PoseRecoveryConfig : IComponentData
+    {
+        public float VelToleranceSq;
+        public float AngVelToleranceSq;
+        public float MotionlessSeconds;
+        public float BlendSeconds;
+        public float MotionlessTimer;
+        public byte TargetLayer;
+        public byte Triggered;
+        public byte Enabled;
+
+        public static PoseRecoveryConfig Default => new PoseRecoveryConfig
+        {
+            VelToleranceSq = 0.20f,
+            AngVelToleranceSq = 0.50f,
+            MotionlessSeconds = 0.60f,
+            BlendSeconds = 0.25f,
+            MotionlessTimer = 0f,
+            TargetLayer = 0,
+            Triggered = 0,
+            Enabled = 1
+        };
+    }
+
+    public struct FootLockConfig : IComponentData
+    {
+        public FootLockParams Params;
+        public int LeftFootConstraintIndex;
+        public int RightFootConstraintIndex;
+        public byte Enabled;
+
+        public static FootLockConfig Default => new FootLockConfig
+        {
+            Params = FootLockParams.Default,
+            LeftFootConstraintIndex = 0,
+            RightFootConstraintIndex = 1,
+            Enabled = 1
+        };
+    }
+
+    public struct FootLockState : IComponentData
+    {
+        public FootAnchorState LeftAnchor;
+        public FootAnchorState RightAnchor;
+        public float PelvisDropOffset;
     }
 
     public struct MotionBlackboard : IComponentData
@@ -49,10 +172,15 @@ namespace SA.Layers
         public float HalfLifeSeconds;
         public uint RequiredTags;
         public uint ForbiddenTags;
+        public uint TimelineRequiredTags;
+        public uint TimelineForbiddenTags;
         public float HitReactionWeight;
         public float TimelineHitReactionWeight;
         public float FullBodyActionWeight;
+        public float TimelineFullBodyActionWeight;
         public byte RagdollOverride;
+        public byte PauseMotionMatching;
+        public byte ActiveMirrored;
 
         public float2 PlanarVelocity;
         public float2 VelocityRate;

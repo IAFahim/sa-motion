@@ -3,7 +3,9 @@
   "rootNamespace": "SA.Layers.Tests",
   "references": [
     "SA.Layers",
+    "SA.Layers.Editor",
     "SA.Runtime",
+    "SA.Editor",
     "SA.Motion.Unity",
     "SA.IK",
     "SA.Reactions",
