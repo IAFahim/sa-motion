@@ -306,4 +306,281 @@ namespace SA.Tl
             }
         }
     }
+
+    [TlClip("SA/Motion Control")]
+    public struct TimelineMotionControlClip
+    {
+        public uint RequiredTags;
+        public uint ForbiddenTags;
+        public bool PauseMotionMatching;
+        public float FullBodyActionWeight;
+        public TlCurve ActionCurve;
+        public bool UseActionCurve;
+    }
+
+    public struct MotionControlSample
+    {
+        public uint RequiredTags;
+        public uint ForbiddenTags;
+        public bool PauseMotionMatching;
+        public float FullBodyActionWeight;
+    }
+
+    public struct TimelineMotionControlTrack : ITlTrack<TimelineMotionControlClip>
+    {
+        [Feeds(typeof(TimelineMotionControlKind))]
+        public static MotionControlSample Evaluate(in TlFrame<TimelineMotionControlClip> frame) => SampleOf(frame.Clip, frame.Progress);
+
+        public static MotionControlSample SampleOf(in TimelineMotionControlClip clip, float progress)
+        {
+            var curve = clip.UseActionCurve ? math.saturate(clip.ActionCurve.Evaluate(progress)) : 1f;
+            return new MotionControlSample
+            {
+                RequiredTags = clip.RequiredTags,
+                ForbiddenTags = clip.ForbiddenTags,
+                PauseMotionMatching = clip.PauseMotionMatching,
+                FullBodyActionWeight = math.saturate(clip.FullBodyActionWeight) * curve
+            };
+        }
+    }
+
+    [TlKind]
+    public struct TimelineMotionControlKind
+    {
+        public static void Combine(ref MotionControlSample total, in MotionControlSample next)
+        {
+            total.RequiredTags |= next.RequiredTags;
+            total.ForbiddenTags |= next.ForbiddenTags;
+            total.PauseMotionMatching |= next.PauseMotionMatching;
+            total.FullBodyActionWeight = math.max(total.FullBodyActionWeight, next.FullBodyActionWeight);
+        }
+
+        public static void Apply(in MotionControlSample value, ref TimelineMotionControlState state)
+        {
+            state.RequiredTags = value.RequiredTags;
+            state.ForbiddenTags = value.ForbiddenTags;
+            state.PauseMotionMatching = value.PauseMotionMatching;
+            state.FullBodyActionWeight = math.saturate(value.FullBodyActionWeight);
+            state.Active = true;
+            state.Version++;
+        }
+
+        public static void Idle(ref TimelineMotionControlState state)
+        {
+            if (!state.Active && state.RequiredTags == 0u && state.ForbiddenTags == 0u && !state.PauseMotionMatching && state.FullBodyActionWeight == 0f)
+                return;
+            state.RequiredTags = 0u;
+            state.ForbiddenTags = 0u;
+            state.PauseMotionMatching = false;
+            state.FullBodyActionWeight = 0f;
+            state.Active = false;
+            state.Version++;
+        }
+    }
+
+    [TlState]
+    public partial struct TimelineMotionControlState
+    {
+        public uint RequiredTags;
+        public uint ForbiddenTags;
+        public bool PauseMotionMatching;
+        public float FullBodyActionWeight;
+        public bool Active;
+        public uint Version;
+        public uint ConsumedVersion;
+
+        public bool TryConsume()
+        {
+            if (ConsumedVersion == Version)
+                return false;
+            ConsumedVersion = Version;
+            return true;
+        }
+    }
+
+    [TlClip("SA/Motion Warp")]
+    public struct TimelineMotionWarpClip
+    {
+        public float3 TargetLocalOffset;
+        public float3 TargetEulerDegrees;
+        public byte WatchLayer;
+        public float StartPhase;
+        public float EndPhase;
+        public float MaxTranslationPerStep;
+        public bool WarpTranslation;
+        public bool WarpRotation;
+        public bool PreserveVerticalOffset;
+    }
+
+    public struct MotionWarpSample
+    {
+        public float3 TargetLocalOffset;
+        public float3 TargetEulerDegrees;
+        public byte WatchLayer;
+        public float StartPhase;
+        public float EndPhase;
+        public float MaxTranslationPerStep;
+        public bool WarpTranslation;
+        public bool WarpRotation;
+        public bool PreserveVerticalOffset;
+        public bool Active;
+    }
+
+    public struct TimelineMotionWarpTrack : ITlTrack<TimelineMotionWarpClip>
+    {
+        [Feeds(typeof(TimelineMotionWarpKind))]
+        public static MotionWarpSample Evaluate(in TlFrame<TimelineMotionWarpClip> frame) => SampleOf(frame.Clip);
+
+        public static MotionWarpSample SampleOf(in TimelineMotionWarpClip clip) => new MotionWarpSample
+        {
+            TargetLocalOffset = clip.TargetLocalOffset,
+            TargetEulerDegrees = clip.TargetEulerDegrees,
+            WatchLayer = clip.WatchLayer,
+            StartPhase = math.saturate(clip.StartPhase),
+            EndPhase = clip.EndPhase > 0f ? math.saturate(clip.EndPhase) : 1f,
+            MaxTranslationPerStep = math.max(0f, clip.MaxTranslationPerStep),
+            WarpTranslation = clip.WarpTranslation,
+            WarpRotation = clip.WarpRotation,
+            PreserveVerticalOffset = clip.PreserveVerticalOffset,
+            Active = true
+        };
+    }
+
+    [TlKind]
+    public struct TimelineMotionWarpKind
+    {
+        public static void Combine(ref MotionWarpSample total, in MotionWarpSample next)
+        {
+            if (next.Active)
+                total = next;
+        }
+
+        public static void Apply(in MotionWarpSample value, ref TimelineMotionWarpState state)
+        {
+            if (!state.Active && value.Active)
+                state.YieldedToExternal = false;
+            state.TargetLocalOffset = value.TargetLocalOffset;
+            state.TargetEulerDegrees = value.TargetEulerDegrees;
+            state.WatchLayer = value.WatchLayer;
+            state.StartPhase = value.StartPhase;
+            state.EndPhase = value.EndPhase;
+            state.MaxTranslationPerStep = value.MaxTranslationPerStep;
+            state.WarpTranslation = value.WarpTranslation;
+            state.WarpRotation = value.WarpRotation;
+            state.PreserveVerticalOffset = value.PreserveVerticalOffset;
+            state.Active = value.Active;
+            state.Version++;
+        }
+
+        public static void Idle(ref TimelineMotionWarpState state)
+        {
+            if (!state.Active)
+                return;
+            state.TargetLocalOffset = float3.zero;
+            state.TargetEulerDegrees = float3.zero;
+            state.WatchLayer = 0;
+            state.StartPhase = 0f;
+            state.EndPhase = 1f;
+            state.MaxTranslationPerStep = 0f;
+            state.WarpTranslation = false;
+            state.WarpRotation = false;
+            state.PreserveVerticalOffset = false;
+            state.Active = false;
+            state.YieldedToExternal = false;
+            state.Version++;
+        }
+    }
+
+    [TlState]
+    public partial struct TimelineMotionWarpState
+    {
+        public float3 TargetLocalOffset;
+        public float3 TargetEulerDegrees;
+        public byte WatchLayer;
+        public float StartPhase;
+        public float EndPhase;
+        public float MaxTranslationPerStep;
+        public bool WarpTranslation;
+        public bool WarpRotation;
+        public bool PreserveVerticalOffset;
+        public bool Active;
+        public uint Version;
+        public uint ConsumedVersion;
+        public bool OwnsWarpTarget;
+        public bool YieldedToExternal;
+        public float3 AnchoredLocalOffset;
+        public float3 AnchoredEulerDegrees;
+        public byte AnchoredWatchLayer;
+        public float3 LastAppliedPosition;
+        public quaternion LastAppliedRotation;
+        public byte LastAppliedLayer;
+        public int LastAppliedClipIndex;
+
+        public bool TryConsume()
+        {
+            if (ConsumedVersion == Version)
+                return false;
+            ConsumedVersion = Version;
+            return true;
+        }
+
+        public bool NeedsWorldAnchor(in float3 localOffset, in float3 eulerDegrees, byte watchLayer) =>
+            !OwnsWarpTarget
+            || math.any(AnchoredLocalOffset != localOffset)
+            || math.any(AnchoredEulerDegrees != eulerDegrees)
+            || AnchoredWatchLayer != watchLayer;
+
+        public bool StillOwnsTarget(in float3 curPos, in quaternion curRot, byte curLayer, int curClipIndex) =>
+            OwnsWarpTarget
+            && math.distancesq(curPos, LastAppliedPosition) <= 1e-8f
+            && math.abs(math.dot(curRot.value, LastAppliedRotation.value)) >= 1f - 1e-5f
+            && curLayer == LastAppliedLayer
+            && curClipIndex == LastAppliedClipIndex;
+
+        public void RecordApplied(
+            in float3 localOffset,
+            in float3 eulerDegrees,
+            byte watchLayer,
+            in float3 appliedPos,
+            in quaternion appliedRot,
+            int appliedClipIndex)
+        {
+            OwnsWarpTarget = true;
+            YieldedToExternal = false;
+            AnchoredLocalOffset = localOffset;
+            AnchoredEulerDegrees = eulerDegrees;
+            AnchoredWatchLayer = watchLayer;
+            LastAppliedPosition = appliedPos;
+            LastAppliedRotation = appliedRot;
+            LastAppliedLayer = watchLayer;
+            LastAppliedClipIndex = appliedClipIndex;
+        }
+
+        public void ClearOwnership()
+        {
+            OwnsWarpTarget = false;
+            AnchoredLocalOffset = float3.zero;
+            AnchoredEulerDegrees = float3.zero;
+            AnchoredWatchLayer = 0;
+            LastAppliedPosition = float3.zero;
+            LastAppliedRotation = quaternion.identity;
+            LastAppliedLayer = 0;
+            LastAppliedClipIndex = -1;
+        }
+
+        public void YieldOwnership()
+        {
+            ClearOwnership();
+            YieldedToExternal = true;
+        }
+
+        public bool TryReleaseWarpOwnership(in float3 curPos, in quaternion curRot, byte curLayer, int curClipIndex)
+        {
+            if (!OwnsWarpTarget)
+                return false;
+            var owned = StillOwnsTarget(curPos, curRot, curLayer, curClipIndex);
+            ClearOwnership();
+            return owned;
+        }
+    }
 }

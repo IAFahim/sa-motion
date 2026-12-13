@@ -10,13 +10,16 @@ namespace SA.Layers
 {
     [BurstCompile]
     [UpdateInGroup(typeof(LayersSystemGroup))]
-    [UpdateAfter(typeof(MotionWarpSystem))]
+    [UpdateAfter(typeof(TrajectorySystem))]
+    [UpdateBefore(typeof(MotionMatchingSystem))]
     public partial struct PostAnimBridgeSystem : ISystem
     {
         ComponentLookup<Ragdoll> ragdollLookup;
         ComponentLookup<MotionBlackboard> boardLookup;
         ComponentLookup<LocalTransform> transformLookup;
         BufferLookup<RagdollHit> hitLookup;
+        ComponentLookup<MotionWarpTarget> warpLookup;
+        BufferLookup<ClipState> clipStateLookup;
 
         [BurstCompile]
         public void OnCreate(ref SystemState state)
@@ -25,6 +28,8 @@ namespace SA.Layers
             boardLookup = state.GetComponentLookup<MotionBlackboard>(false);
             transformLookup = state.GetComponentLookup<LocalTransform>(true);
             hitLookup = state.GetBufferLookup<RagdollHit>(false);
+            warpLookup = state.GetComponentLookup<MotionWarpTarget>(false);
+            clipStateLookup = state.GetBufferLookup<ClipState>(true);
         }
 
         [BurstCompile]
@@ -34,6 +39,8 @@ namespace SA.Layers
             boardLookup.Update(ref state);
             transformLookup.Update(ref state);
             hitLookup.Update(ref state);
+            warpLookup.Update(ref state);
+            clipStateLookup.Update(ref state);
 
             foreach (var (lookState, transform, constraints) in SystemAPI.Query<RefRW<TimelineLookAtState>, RefRO<LocalTransform>, DynamicBuffer<LookAtConstraint>>())
             {
@@ -124,6 +131,111 @@ namespace SA.Layers
                 if (ms.LastScalar > 0f)
                     board.ValueRW.FullBodyActionWeight = math.saturate(ms.LastScalar);
             }
+
+            foreach (var (controlState, board) in SystemAPI.Query<RefRW<TimelineMotionControlState>, RefRW<MotionBlackboard>>())
+            {
+                ref var cs = ref controlState.ValueRW;
+                if (!cs.TryConsume())
+                    continue;
+                if (!cs.Active)
+                {
+                    board.ValueRW.TimelineRequiredTags = 0u;
+                    board.ValueRW.TimelineForbiddenTags = 0u;
+                    board.ValueRW.PauseMotionMatching = 0;
+                    board.ValueRW.TimelineFullBodyActionWeight = 0f;
+                    continue;
+                }
+                board.ValueRW.TimelineRequiredTags = cs.RequiredTags;
+                board.ValueRW.TimelineForbiddenTags = cs.ForbiddenTags;
+                board.ValueRW.PauseMotionMatching = cs.PauseMotionMatching ? (byte)1 : (byte)0;
+                board.ValueRW.TimelineFullBodyActionWeight = math.saturate(cs.FullBodyActionWeight);
+            }
+
+            foreach (var (warpState, transform, entity) in SystemAPI.Query<RefRW<TimelineMotionWarpState>, RefRO<LocalTransform>>().WithEntityAccess())
+            {
+                ref var ws = ref warpState.ValueRW;
+                if (!ws.TryConsume())
+                    continue;
+                if (!warpLookup.HasComponent(entity))
+                    continue;
+
+                var target = warpLookup[entity];
+                var curClipIdx = target.WatchClip.IsNone ? -1 : target.WatchClip.Index;
+                if (!ws.Active)
+                {
+                    if (ws.TryReleaseWarpOwnership(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
+                        warpLookup.SetComponentEnabled(entity, false);
+                    ws.YieldedToExternal = false;
+                    continue;
+                }
+
+                if (ws.YieldedToExternal)
+                    continue;
+
+                if (ws.OwnsWarpTarget)
+                {
+                    if (!warpLookup.IsComponentEnabled(entity) || !ws.StillOwnsTarget(target.TargetPosition, target.TargetRotation, target.WatchLayer, curClipIdx))
+                    {
+                        ws.YieldOwnership();
+                        continue;
+                    }
+                }
+                else if (warpLookup.IsComponentEnabled(entity))
+                {
+                    ws.YieldOwnership();
+                    continue;
+                }
+
+                var needsAnchor = ws.NeedsWorldAnchor(ws.TargetLocalOffset, ws.TargetEulerDegrees, ws.WatchLayer);
+                var activeClip = FindPlayingClip(entity, ws.WatchLayer, ref clipStateLookup);
+                if (needsAnchor)
+                {
+                    var xf = transform.ValueRO;
+                    target.TargetPosition = xf.TransformPoint(ws.TargetLocalOffset);
+                    target.TargetRotation = math.mul(xf.Rotation, quaternion.EulerXYZ(math.radians(ws.TargetEulerDegrees)));
+                    target.WatchLayer = ws.WatchLayer;
+                    target.WatchClip = activeClip;
+                    target.Initialized = 0;
+                }
+                else if (!activeClip.IsNone && (target.WatchClip.IsNone || activeClip.Index != target.WatchClip.Index))
+                {
+                    target.WatchClip = activeClip;
+                    target.Initialized = 0;
+                }
+
+                target.StartPhase = ws.StartPhase;
+                target.EndPhase = ws.EndPhase;
+                target.MaxTranslationPerStep = ws.MaxTranslationPerStep;
+                target.WarpTranslation = ws.WarpTranslation ? (byte)1 : (byte)0;
+                target.WarpRotation = ws.WarpRotation ? (byte)1 : (byte)0;
+                target.PreserveVerticalOffset = ws.PreserveVerticalOffset ? (byte)1 : (byte)0;
+                warpLookup[entity] = target;
+                warpLookup.SetComponentEnabled(entity, true);
+                var nextClipIdx = target.WatchClip.IsNone ? -1 : target.WatchClip.Index;
+                ws.RecordApplied(ws.TargetLocalOffset, ws.TargetEulerDegrees, ws.WatchLayer, target.TargetPosition, target.TargetRotation, nextClipIdx);
+            }
+        }
+
+        static ClipId FindPlayingClip(Entity entity, byte watchLayer, ref BufferLookup<ClipState> clipStateLookup)
+        {
+            var chosen = ClipId.None;
+            var bestScore = -1f;
+            if (clipStateLookup.TryGetBuffer(entity, out var states))
+            {
+                for (var i = 0; i < states.Length; i++)
+                {
+                    var st = states[i];
+                    if (st.Layer != watchLayer || st.Clip.IsNone || st.FadeRate < 0f)
+                        continue;
+                    var score = math.max(0f, st.Weight * st.Fade);
+                    if (chosen.IsNone || score > bestScore)
+                    {
+                        bestScore = score;
+                        chosen = st.Clip;
+                    }
+                }
+            }
+            return chosen;
         }
 
         static void ReleaseOwnedRagdollStrength(ref TimelineReactionState rs, Entity entity, ref ComponentLookup<Ragdoll> ragdollLookup)
