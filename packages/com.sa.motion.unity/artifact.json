@@ -1,13 +1,13 @@
 {
   "package": "SA.Motion.0.1.0.nupkg",
   "framework": "netstandard2.1",
-  "sha256": "07085994e195b322d4cd24caf10f2e6f4fb8554766ab2da13f0ea3ecdcf956ca",
+  "sha256": "28ae8a382de4ff4a619bef25d73340f78347663b9164241ddeb3640ec851f80b",
   "version": "0.1.0.0",
   "assemblyReferences": [
     "System.Runtime",
     "System.Collections"
   ],
-  "animationSha256": "be9521f765185810fb2ece8e790e535d74ab073b73753df6d3579ac3b027aa12",
-  "contentSha256": "cd485ef2ff1568a36b80a317b3e594c85fb6b1ad48f081c6032b331eaf6f8571",
-  "shapeSha256": "a7ab44b8f4656ee7a20e128ab0ae0b774a4b2fb65ce224cf15239163f364da70"
+  "animationSha256": "2ce4c9f7d2e6d4945c5dea6872119676380d4dac93ebf7c3f0711305617c4499",
+  "contentSha256": "46cdcdb7f54f0b11f5455a8aec3510e5dce0c9c53922a2907a6db55cc5c9031d",
+  "shapeSha256": "45dac97662ff058e3b3ed49532af568eede79ae9eabde454ec8fd438b13cc9d2"
 }
