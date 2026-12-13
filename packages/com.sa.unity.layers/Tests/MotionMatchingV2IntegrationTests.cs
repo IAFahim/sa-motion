@@ -1597,6 +1597,34 @@ namespace SA.Layers.Tests
                 Assert.That(afterConstraints[1].Target, Is.EqualTo(legTarget));
                 Assert.That(afterConstraints[1].Pole, Is.EqualTo(legPole));
                 Assert.That(afterConstraints[1].Weight, Is.EqualTo(1f).Within(1e-4f));
+
+                manager.SetComponentData(entity, LocalTransform.Identity);
+                var stepTime = 2f / 60f;
+                var prevRightPos = float3.zero;
+                for (var tick = 0; tick < 10; tick++)
+                {
+                    var curBoard = manager.GetComponentData<MotionBlackboard>(entity);
+                    curBoard.RightContactWeight = (tick == 0 || tick == 9) ? 1f : 0f;
+                    manager.SetComponentData(entity, curBoard);
+                    for (var b = 0; b < boneCount; b++)
+                        manager.SetComponentData(boneEntities[b], new LocalTransform { Position = rests[b].Position, Rotation = rests[b].Rotation, Scale = 1f });
+
+                    stepTime += 1f / 60f;
+                    world.SetTime(new TimeData(stepTime, 1f / 60f));
+                    lockSys.Update(world.Unmanaged);
+                    ikSys.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+
+                    var curConstraints = manager.GetBuffer<TwoBoneConstraint>(entity);
+                    var curLockState = manager.GetComponentData<FootLockState>(entity);
+                    Assert.That(curConstraints[3].Weight, Is.EqualTo(0f).Within(1e-5f));
+                    Assert.That(curLockState.RightAnchor.LockWeight, Is.EqualTo(0f).Within(1e-5f));
+                    var curRightPos = ComputeEntityWorldPosition(manager, boneEntities[8]);
+                    Assert.That(math.distance(curRightPos, new float3(0.12f, 0.20f, 0.25f)), Is.LessThan(0.03f));
+                    if (tick > 0)
+                        Assert.That(math.distance(curRightPos, prevRightPos), Is.LessThan(1e-4f));
+                    prevRightPos = curRightPos;
+                }
             }
             finally
             {
@@ -2339,99 +2367,126 @@ namespace SA.Layers.Tests
                     new PoseClipSpec { ClipIndex = 1, MainFlags = StandardPoseMainFlags.LyingBack, LimbFlags = StandardPoseLimbFlags.Neutral, EntryPointOnly = 1 }
                 }, new[] { 1, 2, 3, 4 }, 30f, Allocator.Persistent);
 
-                var manager = world.EntityManager;
-                var recSys = world.CreateSystem<PoseMatchRecoverySystem>();
-                var mmSys = world.CreateSystem<MotionMatchingSystem>();
-                var director = world.CreateSystem<LayeredDirectorSystem>();
-                var playback = world.CreateSystem<PlaybackSystem>();
-
-                var pelvis = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsVelocity));
-                manager.SetComponentData(pelvis, LocalTransform.FromPositionRotation(new float3(0f, 0.15f, 0f), quaternion.RotateX(-math.PI * 0.5f)));
-                manager.SetComponentData(pelvis, new PhysicsVelocity { Linear = float3.zero, Angular = float3.zero });
-                var head = manager.CreateEntity(typeof(LocalTransform));
-                manager.SetComponentData(head, LocalTransform.FromPosition(0f, 0.18f, -0.6f));
-                var lf = manager.CreateEntity(typeof(LocalTransform));
-                manager.SetComponentData(lf, LocalTransform.FromPosition(-0.15f, 0.10f, 0.55f));
-                var rf = manager.CreateEntity(typeof(LocalTransform));
-                manager.SetComponentData(rf, LocalTransform.FromPosition(0.15f, 0.10f, 0.55f));
-
-                var actor = manager.CreateEntity(
-                    typeof(Rig),
-                    typeof(TimeScale),
-                    typeof(LocalTransform),
-                    typeof(Ragdoll),
-                    typeof(PoseRecoveryConfig),
-                    typeof(MotionBlackboard),
-                    typeof(MotionDatabaseRef),
-                    typeof(PoseDatabaseRef));
-                manager.SetComponentData(actor, new Rig { Value = skeleton });
-                manager.SetComponentData(actor, new TimeScale { Value = 1f });
-                manager.SetComponentData(actor, LocalTransform.Identity);
-                manager.SetComponentData(actor, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 100f, Spawned = 1 });
-                manager.SetComponentData(actor, new PoseRecoveryConfig { VelToleranceSq = 0.2f, AngVelToleranceSq = 0.5f, MotionlessSeconds = 0.1f, BlendSeconds = 0.2f, RecoveryHandoffPhase = 0.90f, TargetLayer = 0, Enabled = 1 });
-                var initBoard = MotionBlackboard.Default;
-                initBoard.RequiredTags = 1u;
-                manager.SetComponentData(actor, initBoard);
-                manager.SetComponentData(actor, new MotionDatabaseRef { Value = mmDb, DatabaseWeights = MotionDatabaseWeights.Default });
-                manager.SetComponentData(actor, new PoseDatabaseRef { Value = poseDb, PositionWeight = 1f, VelocityWeight = 0f, MainFlagPenalty = 25f, LimbFlagPenalty = 2f });
-
-                var bodies = manager.AddBuffer<RagdollBody>(actor);
-                bodies.Add(new RagdollBody { Body = pelvis, BoneIndex = 1 });
-                bodies.Add(new RagdollBody { Body = head, BoneIndex = 2 });
-                bodies.Add(new RagdollBody { Body = lf, BoneIndex = 3 });
-                bodies.Add(new RagdollBody { Body = rf, BoneIndex = 4 });
-                var cBuf = manager.AddBuffer<ClipAsset>(actor);
-                cBuf.Add(idleClip);
-                cBuf.Add(getupClip);
-                var mBuf = manager.AddBuffer<MaskAsset>(actor);
-                foreach (var m in masks) mBuf.Add(m);
-                manager.AddBuffer<ClipState>(actor);
-                manager.AddBuffer<LayerCommand>(actor);
-
-                var simTime = 0.02;
-                world.SetTime(new TimeData(simTime, 0.02f));
-                mmSys.Update(world.Unmanaged);
-                director.Update(world.Unmanaged);
-                playback.Update(world.Unmanaged);
-                manager.CompleteAllTrackedJobs();
-
-                var plantedBoard = manager.GetComponentData<MotionBlackboard>(actor);
-                Assert.That(plantedBoard.LeftContactWeight, Is.EqualTo(1f));
-                Assert.That(plantedBoard.ActiveCandidateIndex, Is.GreaterThanOrEqualTo(0));
-
-                manager.SetComponentData(actor, new Ragdoll { Mode = RagdollMode.Limp, MaxStrength = 100f, Strength = 0f, Spawned = 1 });
-                for (var s = 0; s < 4; s++)
+                void RunRecoverySwitchCase(bool useInertial)
                 {
-                    simTime += 0.1;
-                    world.SetTime(new TimeData(simTime, 0.1f));
-                    recSys.Update(world.Unmanaged);
+                    using var world = new World("SA.Layers.Tests.ClearStaleContacts");
+                    var manager = world.EntityManager;
+                    var recSys = world.CreateSystem<PoseMatchRecoverySystem>();
+                    var mmSys = world.CreateSystem<MotionMatchingSystem>();
+                    var director = world.CreateSystem<LayeredDirectorSystem>();
+                    var playback = world.CreateSystem<PlaybackSystem>();
+
+                    var pelvis = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsVelocity));
+                    manager.SetComponentData(pelvis, LocalTransform.FromPositionRotation(new float3(0f, 0.15f, 0f), quaternion.RotateX(-math.PI * 0.5f)));
+                    manager.SetComponentData(pelvis, new PhysicsVelocity { Linear = float3.zero, Angular = float3.zero });
+                    var head = manager.CreateEntity(typeof(LocalTransform));
+                    manager.SetComponentData(head, LocalTransform.FromPosition(0f, 0.18f, -0.6f));
+                    var lf = manager.CreateEntity(typeof(LocalTransform));
+                    manager.SetComponentData(lf, LocalTransform.FromPosition(-0.15f, 0.10f, 0.55f));
+                    var rf = manager.CreateEntity(typeof(LocalTransform));
+                    manager.SetComponentData(rf, LocalTransform.FromPosition(0.15f, 0.10f, 0.55f));
+
+                    var actor = manager.CreateEntity(
+                        typeof(Rig),
+                        typeof(TimeScale),
+                        typeof(LocalTransform),
+                        typeof(Ragdoll),
+                        typeof(PoseRecoveryConfig),
+                        typeof(MotionBlackboard),
+                        typeof(MotionDatabaseRef),
+                        typeof(PoseDatabaseRef));
+                    manager.SetComponentData(actor, new Rig { Value = skeleton });
+                    manager.SetComponentData(actor, new TimeScale { Value = 1f });
+                    manager.SetComponentData(actor, LocalTransform.Identity);
+                    manager.SetComponentData(actor, new Ragdoll { Mode = RagdollMode.Tracking, MaxStrength = 100f, Strength = 100f, Spawned = 1 });
+                    manager.SetComponentData(actor, new PoseRecoveryConfig { VelToleranceSq = 0.2f, AngVelToleranceSq = 0.5f, MotionlessSeconds = 0.1f, BlendSeconds = 0.2f, RecoveryHandoffPhase = 0.90f, TargetLayer = 0, Enabled = 1 });
+                    var initBoard = MotionBlackboard.Default;
+                    initBoard.RequiredTags = 1u;
+                    manager.SetComponentData(actor, initBoard);
+                    manager.SetComponentData(actor, new MotionDatabaseRef { Value = mmDb, DatabaseWeights = MotionDatabaseWeights.Default });
+                    manager.SetComponentData(actor, new PoseDatabaseRef { Value = poseDb, PositionWeight = 1f, VelocityWeight = 0f, MainFlagPenalty = 25f, LimbFlagPenalty = 2f });
+
+                    var bodies = manager.AddBuffer<RagdollBody>(actor);
+                    bodies.Add(new RagdollBody { Body = pelvis, BoneIndex = 1 });
+                    bodies.Add(new RagdollBody { Body = head, BoneIndex = 2 });
+                    bodies.Add(new RagdollBody { Body = lf, BoneIndex = 3 });
+                    bodies.Add(new RagdollBody { Body = rf, BoneIndex = 4 });
+                    var cBuf = manager.AddBuffer<ClipAsset>(actor);
+                    cBuf.Add(idleClip);
+                    cBuf.Add(getupClip);
+                    var mBuf = manager.AddBuffer<MaskAsset>(actor);
+                    foreach (var m in masks) mBuf.Add(m);
+                    manager.AddBuffer<ClipState>(actor);
+                    manager.AddBuffer<LayerCommand>(actor);
+                    if (useInertial)
+                        manager.AddBuffer<TransitionIntent>(actor);
+
+                    var simTime = 0.02;
+                    world.SetTime(new TimeData(simTime, 0.02f));
                     mmSys.Update(world.Unmanaged);
                     director.Update(world.Unmanaged);
                     playback.Update(world.Unmanaged);
                     manager.CompleteAllTrackedJobs();
+
+                    var plantedBoard = manager.GetComponentData<MotionBlackboard>(actor);
+                    Assert.That(plantedBoard.LeftContactWeight, Is.EqualTo(1f));
+                    Assert.That(plantedBoard.ActiveCandidateIndex, Is.GreaterThanOrEqualTo(0));
+
+                    manager.SetComponentData(actor, new Ragdoll { Mode = RagdollMode.Limp, MaxStrength = 100f, Strength = 0f, Spawned = 1 });
+                    var sawRecovery = false;
+                    for (var s = 0; s < 4; s++)
+                    {
+                        simTime += 0.1;
+                        world.SetTime(new TimeData(simTime, 0.1f));
+                        recSys.Update(world.Unmanaged);
+                        mmSys.Update(world.Unmanaged);
+                        manager.CompleteAllTrackedJobs();
+
+                        var midBoard = manager.GetComponentData<MotionBlackboard>(actor);
+                        if (midBoard.RecoveryActive != 0)
+                        {
+                            sawRecovery = true;
+                            Assert.That(midBoard.LeftContactWeight, Is.EqualTo(0f));
+                            Assert.That(midBoard.RightContactWeight, Is.EqualTo(0f));
+                            Assert.That(midBoard.ActiveCandidateIndex, Is.EqualTo(-1));
+                        }
+
+                        director.Update(world.Unmanaged);
+                        playback.Update(world.Unmanaged);
+                        manager.CompleteAllTrackedJobs();
+
+                        var endBoard = manager.GetComponentData<MotionBlackboard>(actor);
+                        if (sawRecovery)
+                        {
+                            Assert.That(endBoard.RecoveryActive, Is.EqualTo((byte)1));
+                            Assert.That(endBoard.LeftContactWeight, Is.EqualTo(0f));
+                            Assert.That(endBoard.RightContactWeight, Is.EqualTo(0f));
+                            Assert.That(endBoard.ActiveCandidateIndex, Is.EqualTo(-1));
+                        }
+                    }
+
+                    Assert.That(sawRecovery, Is.True);
+
+                    manager.GetBuffer<ClipState>(actor).Clear();
+                    var pauseSetup = manager.GetComponentData<MotionBlackboard>(actor);
+                    pauseSetup.PauseMotionMatching = 1;
+                    pauseSetup.LeftContactWeight = 1f;
+                    pauseSetup.RightContactWeight = 1f;
+                    pauseSetup.ActiveCandidateIndex = 2;
+                    manager.SetComponentData(actor, pauseSetup);
+                    simTime += 0.02;
+                    world.SetTime(new TimeData(simTime, 0.02f));
+                    mmSys.Update(world.Unmanaged);
+                    manager.CompleteAllTrackedJobs();
+
+                    var pausedNoClipBoard = manager.GetComponentData<MotionBlackboard>(actor);
+                    Assert.That(pausedNoClipBoard.LeftContactWeight, Is.EqualTo(0f));
+                    Assert.That(pausedNoClipBoard.RightContactWeight, Is.EqualTo(0f));
+                    Assert.That(pausedNoClipBoard.ActiveCandidateIndex, Is.EqualTo(-1));
                 }
 
-                var recBoard = manager.GetComponentData<MotionBlackboard>(actor);
-                Assert.That(recBoard.RecoveryActive, Is.EqualTo((byte)1));
-                Assert.That(recBoard.LeftContactWeight, Is.EqualTo(0f));
-                Assert.That(recBoard.RightContactWeight, Is.EqualTo(0f));
-                Assert.That(recBoard.ActiveCandidateIndex, Is.EqualTo(-1));
-
-                manager.GetBuffer<ClipState>(actor).Clear();
-                recBoard.PauseMotionMatching = 1;
-                recBoard.LeftContactWeight = 1f;
-                recBoard.RightContactWeight = 1f;
-                recBoard.ActiveCandidateIndex = 2;
-                manager.SetComponentData(actor, recBoard);
-                simTime += 0.02;
-                world.SetTime(new TimeData(simTime, 0.02f));
-                mmSys.Update(world.Unmanaged);
-                manager.CompleteAllTrackedJobs();
-
-                var pausedNoClipBoard = manager.GetComponentData<MotionBlackboard>(actor);
-                Assert.That(pausedNoClipBoard.LeftContactWeight, Is.EqualTo(0f));
-                Assert.That(pausedNoClipBoard.RightContactWeight, Is.EqualTo(0f));
-                Assert.That(pausedNoClipBoard.ActiveCandidateIndex, Is.EqualTo(-1));
+                RunRecoverySwitchCase(false);
+                RunRecoverySwitchCase(true);
             }
             finally
             {

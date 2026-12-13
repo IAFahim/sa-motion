@@ -51,22 +51,8 @@ namespace SA.Layers
                 var leftWorld = transform.TransformPoint(leftMat.c3);
                 var rightWorld = transform.TransformPoint(rightMat.c3);
 
-                var leftPlanted = board.LeftContactWeight >= 0.5f ? (byte)1 : (byte)0;
-                var rightPlanted = board.RightContactWeight >= 0.5f ? (byte)1 : (byte)0;
-
-                var leftTarget = FootLockMath.UpdateAnchor(
-                    new Float3(leftWorld.x, leftWorld.y, leftWorld.z),
-                    leftPlanted,
-                    DeltaTime,
-                    cfg.Params,
-                    ref lockState.LeftAnchor);
-
-                var rightTarget = FootLockMath.UpdateAnchor(
-                    new Float3(rightWorld.x, rightWorld.y, rightWorld.z),
-                    rightPlanted,
-                    DeltaTime,
-                    cfg.Params,
-                    ref lockState.RightAnchor);
+                var leftYielded = HasActiveExternalReach(constraints, cfg.LeftFootConstraintIndex, cfg.RightFootConstraintIndex);
+                var rightYielded = HasActiveExternalReach(constraints, cfg.RightFootConstraintIndex, cfg.LeftFootConstraintIndex);
 
                 var leftKneeBone = rigBlob.Bones[bones.LeftFootBone].Parent;
                 var rightKneeBone = rigBlob.Bones[bones.RightFootBone].Parent;
@@ -78,10 +64,65 @@ namespace SA.Layers
                     ? ComputeLegPoleWorld(ref rigBlob, transform, clipSpan, maskSpan, stateSpan, rigBlob.Bones[rightKneeBone].Parent, rightKneeBone, rightWorld, forwardPole)
                     : rightWorld + math.mul(transform.Rotation, new float3(0f, 0.35f, 0.5f));
 
-                var leftIkWeight = lockState.LeftAnchor.LockWeight > 1e-4f ? 1f : 0f;
-                var rightIkWeight = lockState.RightAnchor.LockWeight > 1e-4f ? 1f : 0f;
-                ApplyConstraint(ref constraints, cfg.LeftFootConstraintIndex, leftTarget, leftPoleWorld, leftIkWeight);
-                ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, rightTarget, rightPoleWorld, rightIkWeight);
+                if (leftYielded)
+                {
+                    lockState.LeftAnchor = default;
+                    ApplyConstraint(ref constraints, cfg.LeftFootConstraintIndex, new Float3(leftWorld.x, leftWorld.y, leftWorld.z), leftPoleWorld, 0f);
+                }
+                else
+                {
+                    var leftPlanted = board.LeftContactWeight >= 0.5f ? (byte)1 : (byte)0;
+                    var leftTarget = FootLockMath.UpdateAnchor(
+                        new Float3(leftWorld.x, leftWorld.y, leftWorld.z),
+                        leftPlanted,
+                        DeltaTime,
+                        cfg.Params,
+                        ref lockState.LeftAnchor);
+                    var leftIkWeight = lockState.LeftAnchor.LockWeight > 1e-4f ? 1f : 0f;
+                    ApplyConstraint(ref constraints, cfg.LeftFootConstraintIndex, leftTarget, leftPoleWorld, leftIkWeight);
+                }
+
+                if (rightYielded)
+                {
+                    lockState.RightAnchor = default;
+                    ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, new Float3(rightWorld.x, rightWorld.y, rightWorld.z), rightPoleWorld, 0f);
+                }
+                else
+                {
+                    var rightPlanted = board.RightContactWeight >= 0.5f ? (byte)1 : (byte)0;
+                    var rightTarget = FootLockMath.UpdateAnchor(
+                        new Float3(rightWorld.x, rightWorld.y, rightWorld.z),
+                        rightPlanted,
+                        DeltaTime,
+                        cfg.Params,
+                        ref lockState.RightAnchor);
+                    var rightIkWeight = lockState.RightAnchor.LockWeight > 1e-4f ? 1f : 0f;
+                    ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, rightTarget, rightPoleWorld, rightIkWeight);
+                }
+            }
+
+            static bool HasActiveExternalReach(in DynamicBuffer<TwoBoneConstraint> constraints, int slotIndex, int otherFootSlotIndex)
+            {
+                if ((uint)slotIndex >= (uint)constraints.Length)
+                    return false;
+                var mine = constraints[slotIndex];
+                if (mine.Upper == Entity.Null && mine.Middle == Entity.Null && mine.End == Entity.Null)
+                    return false;
+
+                for (var i = 0; i < constraints.Length; i++)
+                {
+                    if (i == slotIndex || i == otherFootSlotIndex)
+                        continue;
+                    var other = constraints[i];
+                    var w = math.isfinite(other.Weight) ? other.Weight : 0f;
+                    if (w <= 1e-4f)
+                        continue;
+                    if ((mine.Upper != Entity.Null && (other.Upper == mine.Upper || other.Middle == mine.Upper || other.End == mine.Upper))
+                        || (mine.Middle != Entity.Null && (other.Upper == mine.Middle || other.Middle == mine.Middle || other.End == mine.Middle))
+                        || (mine.End != Entity.Null && (other.Upper == mine.End || other.Middle == mine.End || other.End == mine.End)))
+                        return true;
+                }
+                return false;
             }
 
             static float3 ComputeLegPoleWorld(

@@ -75,6 +75,37 @@ namespace SA.Layers
                 var playingFound = false;
                 var clipSpan = clips.AsNativeArray().AsReadOnlySpan();
 
+                if (board.RecoveryActive != 0 && board.RecoveryLayer == (byte)AnimationLayerSlot.Locomotion && !board.RecoveryClip.IsNone)
+                {
+                    if (TryGetPendingCommand(commands, AnimationLayerSlot.Locomotion, board.RecoveryClip, clipSpan, out var recClipIdx, out var recClipTime, out var recMirrored))
+                    {
+                        if (hasV2)
+                            SyncContactsFromActualPlayback(ref board, ref blob, recClipIdx, recClipTime, recMirrored);
+                        else
+                            ClearContacts(ref board);
+                        board.ActiveClipTime = recClipTime;
+                        return;
+                    }
+
+                    var recPlayingIdx = Playback.Find(states, (byte)AnimationLayerSlot.Locomotion, board.RecoveryClip);
+                    if (recPlayingIdx >= 0 && states[recPlayingIdx].FadeRate >= 0f && board.RecoveryClip.Index < clipSpan.Length && clipSpan[board.RecoveryClip.Index].Value.IsCreated)
+                    {
+                        var recDur = math.max(0f, clipSpan[board.RecoveryClip.Index].Value.Value.Duration);
+                        var recPhase = Sampling.Shape(states[recPlayingIdx].Phase, states[recPlayingIdx].Wrap);
+                        var recTime = recPhase * recDur;
+                        var recMirror = states[recPlayingIdx].Mirror ? (byte)1 : (byte)0;
+                        if (hasV2)
+                            SyncContactsFromActualPlayback(ref board, ref blob, board.RecoveryClip.Index, recTime, recMirror);
+                        else
+                            ClearContacts(ref board);
+                        board.ActiveClipTime = recTime;
+                        return;
+                    }
+
+                    ClearContacts(ref board);
+                    return;
+                }
+
                 if (board.ActiveClipIndex >= 0 && board.ActiveClipIndex < clipSpan.Length && clipSpan[board.ActiveClipIndex].Value.IsCreated)
                 {
                     var activeClipId = Names.ClipAt(clipSpan, board.ActiveClipIndex);
@@ -371,6 +402,42 @@ namespace SA.Layers
                 board.ActiveCandidateIndex = -1;
                 board.LeftContactWeight = 0f;
                 board.RightContactWeight = 0f;
+            }
+
+            static bool TryGetPendingCommand(
+                in DynamicBuffer<LayerCommand> commands,
+                AnimationLayerSlot slot,
+                ClipId clip,
+                ReadOnlySpan<ClipAsset> clipSpan,
+                out int clipIndex,
+                out float clipTime,
+                out byte mirrored)
+            {
+                for (var i = 0; i < commands.Length; i++)
+                {
+                    var cmd = commands[i];
+                    if (cmd.Slot == slot
+                        && cmd.Clear == 0
+                        && cmd.Active != 0
+                        && !cmd.Clip.IsNone
+                        && cmd.Clip.Index == clip.Index
+                        && cmd.CommandToken != 0u
+                        && cmd.CommandToken != cmd.AppliedToken)
+                    {
+                        clipIndex = cmd.Clip.Index;
+                        var dur = clipIndex >= 0 && clipIndex < clipSpan.Length && clipSpan[clipIndex].Value.IsCreated
+                            ? math.max(0f, clipSpan[clipIndex].Value.Value.Duration)
+                            : 0f;
+                        clipTime = Sampling.Shape(cmd.TargetPhase, cmd.Wrap) * dur;
+                        mirrored = cmd.Mirror;
+                        return true;
+                    }
+                }
+
+                clipIndex = -1;
+                clipTime = 0f;
+                mirrored = 0;
+                return false;
             }
 
             static void SyncContactsFromActualPlayback(
