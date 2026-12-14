@@ -481,7 +481,7 @@ namespace SA.Layers.Tests
                 var trajectory = world.CreateSystem<TrajectorySystem>();
                 var director = world.CreateSystem<LayeredDirectorSystem>();
                 var playback = world.CreateSystem<PlaybackSystem>();
-                var skinning = SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
+                var skinning = SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null && SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
 
                 var prototype = manager.CreateEntity(
                     typeof(Rig),

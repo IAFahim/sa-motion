@@ -319,7 +319,7 @@ namespace SA.Layers.Tests
                 var mmSys = world.CreateSystem<MotionMatchingSystem>();
                 var director = world.CreateSystem<LayeredDirectorSystem>();
                 var playback = world.CreateSystem<PlaybackSystem>();
-                var skinning = SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
+                var skinning = SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null && SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
 
                 var entity = manager.CreateEntity(
                     typeof(Rig),
@@ -919,7 +919,7 @@ namespace SA.Layers.Tests
                 var mmSys = world.CreateSystem<MotionMatchingSystem>();
                 var director = world.CreateSystem<LayeredDirectorSystem>();
                 var playback = world.CreateSystem<PlaybackSystem>();
-                var skinning = SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
+                var skinning = SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null && SystemInfo.supportsComputeShaders ? world.CreateSystemManaged<SkinningSystem>() : null;
 
                 var proto = manager.CreateEntity(
                     typeof(Rig),
