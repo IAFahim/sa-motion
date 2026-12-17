@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SA.Motion.Numerics;
 
@@ -15,6 +16,7 @@ namespace SA.Motion.Mechanics
     {
         const float Ln2 = 0.6931472f;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static SpringState Step(SpringState state, float target, float halfLife, float deltaTime)
         {
             var value = Scalar.Finite(state.Value);
@@ -29,7 +31,7 @@ namespace SA.Motion.Mechanics
             var rate = 2f * Ln2 / halfLife;
             var offset = value - goal;
             var momentum = velocity + offset * rate;
-            var decay = (float)Math.Exp(-rate * deltaTime);
+            var decay = MathF.Exp(-rate * deltaTime);
             var next = new SpringState
             {
                 Value = decay * (offset + momentum * deltaTime) + goal,

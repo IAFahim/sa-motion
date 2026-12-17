@@ -10,4 +10,9 @@
     <ProjectReference Include="../SA.Animation/SA.Animation.csproj" />
     <ProjectReference Include="../SA.Shape/SA.Shape.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>SA.Motion.Benchmarks</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

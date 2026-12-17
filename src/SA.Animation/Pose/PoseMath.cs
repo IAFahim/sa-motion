@@ -1,12 +1,15 @@
+using System.Runtime.CompilerServices;
 using SA.Motion.Numerics;
 
 namespace SA.Animation
 {
     public static class PoseMath
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion Align(Quaternion q, Quaternion reference) =>
             Finite(Quaternion.Dot(q, reference) < 0f ? -q : q, Quaternion.Identity);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion Nlerp(Quaternion a, Quaternion b, float x)
         {
             var target = Align(b, a);
@@ -18,6 +21,7 @@ namespace SA.Animation
                 a.W + (target.W - a.W) * t));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Pose Lerp(in Pose a, in Pose b, float x)
         {
             var t = Scalar.Finite(x);
@@ -101,8 +105,10 @@ namespace SA.Animation
             Linear(a, b.C2),
             Linear(a, b.C3) + a.C3));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool Positive(float value) => value > 0f && value <= float.MaxValue;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Linear(in Affine matrix, Float3 vector) =>
             matrix.C0 * vector.X + matrix.C1 * vector.Y + matrix.C2 * vector.Z;
 
@@ -112,8 +118,10 @@ namespace SA.Animation
             Finite(matrix.C2, Float3.Zero),
             Finite(matrix.C3, Float3.Zero));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Finite(Float3 value, Float3 fallback) => value.IsFinite ? value : fallback;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Quaternion Finite(Quaternion value, Quaternion fallback) =>
             Scalar.IsFinite(Quaternion.Dot(value, value)) ? value : fallback;
     }

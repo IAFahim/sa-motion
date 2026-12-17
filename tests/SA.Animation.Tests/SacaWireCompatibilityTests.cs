@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using SA.Animation.Content;
 using SA.Motion.Numerics;
 using Xunit;
@@ -89,6 +91,29 @@ public class SacaWireCompatibilityTests
                 }
                 Assert.Equal(~crc, AnimationCrc32.Of(slice));
             }
+        }
+    }
+
+    [Fact]
+    public void Sha256MatchesSystemCryptographyAcrossLengthsAndSplits()
+    {
+        var rng = new Random(907);
+        var lengths = new[] { 0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 1000 };
+        foreach (var len in lengths)
+        {
+            var data = new byte[len];
+            rng.NextBytes(data);
+            var id = ContentIdentity.Hash(data);
+            var actual = MemoryMarshal.AsBytes(new ReadOnlySpan<AssetId>(in id)).ToArray();
+            Assert.Equal(SHA256.HashData(data), actual);
+
+            var sacaLen = 128 + len;
+            var saca = new byte[sacaLen];
+            rng.NextBytes(saca);
+            Array.Clear(saca, 40, 32);
+            var digest = SacaFile.Digest(saca);
+            var digestBytes = MemoryMarshal.AsBytes(new ReadOnlySpan<AssetId>(in digest)).ToArray();
+            Assert.Equal(SHA256.HashData(saca), digestBytes);
         }
     }
 }

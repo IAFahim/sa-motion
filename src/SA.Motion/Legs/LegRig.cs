@@ -50,7 +50,7 @@ namespace SA.Motion.Legs
             return shift;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Plan(in LegParams p, ref LegState state, in LegInput input, in FootShape shape, Float3 floor, Float3 up, Float3 settled, Float3 ahead, float slopeLimit, float dt, ref LegPose pose)
         {
             if (!Valid(input, shape))
@@ -131,7 +131,7 @@ namespace SA.Motion.Legs
             return Float3.Dot(pose.Ankle - input.Ankle, up);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void Resolve(in LegParams p, ref LegState state, in LegInput input, in FootShape shape, Float3 shift, Float3 up, Float3 ahead, float dt, ref LegPose pose)
         {
             if (state.HasPrevious == 0)
@@ -200,6 +200,7 @@ namespace SA.Motion.Legs
             };
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float NearGround(float above, float stepHeight)
         {
             if (!(above > stepHeight))
@@ -220,6 +221,7 @@ namespace SA.Motion.Legs
             return !Scalar.IsFinite(radius) || Float3.Dot(toTarget, toTarget) <= radius * radius * (1f + ReachTolerance);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Radius(Float3 hip, Float3 knee, Float3 ankle, in LegParams p)
         {
             var length = LegMath.Length(knee - hip) + LegMath.Length(ankle - knee);
@@ -253,12 +255,12 @@ namespace SA.Motion.Legs
             var cosine = Float3.Dot(toHip, arm);
             var sine = Float3.Dot(toHip, Float3.Cross(axis, arm));
             var amplitude = MathF.Sqrt(cosine * cosine + sine * sine);
-            var closest = (float)Math.Atan2(sine, cosine);
+            var closest = MathF.Atan2(sine, cosine);
             if (!(amplitude > Scalar.MagnitudeEpsilon) || !(closest > 0f))
                 return target;
             var needed = (Float3.Dot(toHip, toHip) + Float3.Dot(arm, arm) - radius * radius) / (2f * amplitude);
-            var roll = needed >= 1f ? closest : closest - (float)Math.Acos(Scalar.Max(-1f, needed));
-            var heelUp = -(float)Math.Asin(Clamp(Float3.Dot(sole, normal) / soleLength, -1f, 1f));
+            var roll = needed >= 1f ? closest : closest - MathF.Acos(Scalar.Max(-1f, needed));
+            var heelUp = -MathF.Asin(Clamp(Float3.Dot(sole, normal) / soleLength, -1f, 1f));
             roll = Clamp(roll, 0f, Scalar.Max(0f, ToeOffPitch - heelUp)) * gate;
             if (!(roll > 0f))
                 return target;
@@ -287,11 +289,14 @@ namespace SA.Motion.Legs
             return contact;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool Settled(in PoseTransition blend, float elapsed) =>
             Finished(blend.Position.Decay.Duration, elapsed) && Finished(blend.Rotation.Decay.Duration, elapsed) && Finished(blend.LogScale.Decay.Duration, elapsed);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool Finished(float duration, float elapsed) => duration <= Scalar.DurationEpsilon || elapsed >= duration;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool Valid(in LegInput input, in FootShape shape) =>
             input.Hip.IsFinite && input.Knee.IsFinite && input.Ankle.IsFinite && shape.Heel.IsFinite && shape.Ball.IsFinite
             && input.Upper.IsValidRotation && input.Lower.IsValidRotation && input.Foot.IsValidRotation;
@@ -310,10 +315,13 @@ namespace SA.Motion.Legs
             };
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool Same(Quaternion a, Quaternion b) => a.X == b.X && a.Y == b.Y && a.Z == b.Z && a.W == b.W;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Flat(Float3 value, Float3 normal) => value - normal * Float3.Dot(value, normal);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Quaternion Nlerp(Quaternion a, Quaternion b, float t)
         {
             if (Quaternion.Dot(a, b) < 0f)
@@ -338,10 +346,12 @@ namespace SA.Motion.Legs
         }
 
         static Float3 Perpendicular(Float3 axis) =>
-            Unit(Float3.Cross(axis, Math.Abs(axis.X) < 0.8f ? new Float3(1f, 0f, 0f) : new Float3(0f, 0f, 1f)), new Float3(0f, 0f, 1f));
+            Unit(Float3.Cross(axis, MathF.Abs(axis.X) < 0.8f ? new Float3(1f, 0f, 0f) : new Float3(0f, 0f, 1f)), new Float3(0f, 0f, 1f));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Unit(float value) => !Scalar.IsFinite(value) ? 0f : value < 0f ? 0f : value > 1f ? 1f : value;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Clamp(float value, float low, float high) => value < low ? low : value > high ? high : value;
     }
 

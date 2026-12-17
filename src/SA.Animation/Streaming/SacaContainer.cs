@@ -1,6 +1,9 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+#if NET
+using ArmCrc32 = System.Runtime.Intrinsics.Arm.Crc32;
+#endif
 
 namespace SA.Animation
 {
@@ -109,10 +112,35 @@ namespace SA.Animation
     {
         static readonly uint[] Table = BuildTable();
 
-        public static uint Of(ReadOnlySpan<byte> bytes)
+        public static unsafe uint Of(ReadOnlySpan<byte> bytes)
         {
             var crc = uint.MaxValue;
             var index = 0;
+#if NET
+            if (ArmCrc32.IsSupported)
+            {
+                fixed (byte* p = bytes)
+                {
+                    if (ArmCrc32.Arm64.IsSupported)
+                    {
+                        for (; index <= bytes.Length - 32; index += 32)
+                        {
+                            crc = ArmCrc32.Arm64.ComputeCrc32(crc, *(ulong*)(p + index));
+                            crc = ArmCrc32.Arm64.ComputeCrc32(crc, *(ulong*)(p + index + 8));
+                            crc = ArmCrc32.Arm64.ComputeCrc32(crc, *(ulong*)(p + index + 16));
+                            crc = ArmCrc32.Arm64.ComputeCrc32(crc, *(ulong*)(p + index + 24));
+                        }
+                        for (; index <= bytes.Length - 8; index += 8)
+                            crc = ArmCrc32.Arm64.ComputeCrc32(crc, *(ulong*)(p + index));
+                    }
+                    for (; index <= bytes.Length - 4; index += 4)
+                        crc = ArmCrc32.ComputeCrc32(crc, *(uint*)(p + index));
+                    for (; index < bytes.Length; index++)
+                        crc = ArmCrc32.ComputeCrc32(crc, p[index]);
+                }
+                return ~crc;
+            }
+#endif
             var table = Table;
             for (; index <= bytes.Length - 4; index += 4)
             {

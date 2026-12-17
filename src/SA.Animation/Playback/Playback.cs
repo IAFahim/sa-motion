@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using SA.Motion.Numerics;
 
 namespace SA.Animation
@@ -75,14 +76,16 @@ namespace SA.Animation
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float Rate(ReadOnlySpan<float> durations, in ClipState state)
         {
             var index = state.Clip.Value;
-            if (index >= durations.Length)
+            if ((uint)index >= (uint)durations.Length)
                 return 0f;
             return Scalar.Finite(PhaseRate(durations[index], state.Speed));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float PhaseRate(float duration, float speed) => duration > 0f ? Scalar.Finite(speed) / duration : 0f;
 
         public static float SyncedRate(ReadOnlySpan<float> durations, ReadOnlySpan<ClipState> states, int count, byte layer)
@@ -103,6 +106,22 @@ namespace SA.Animation
         {
             var live = Live(count, states.Length);
             var dt = Scalar.Finite(deltaTime);
+            if (live == 1)
+            {
+                ref var s = ref states[0];
+                var rate = s.Synced != 0 ? SyncedRate(durations, states, 1, s.Layer) : Rate(durations, s);
+                s.Phase = Phase.Wrapped(s.Phase + rate * dt, s.Wrap);
+                var fade = Unit(s.Fade + s.FadeRate * dt);
+                if (FadedOut(fade, s.FadeRate))
+                {
+                    s = default;
+                    count = 0;
+                    return;
+                }
+                s.Fade = fade;
+                count = 1;
+                return;
+            }
             if (live >= 8)
                 AdvanceLarge(states.Slice(0, live), durations, dt);
             else
@@ -121,7 +140,8 @@ namespace SA.Animation
                 if (kept != i) states[kept] = state;
                 states[kept++].Fade = fade;
             }
-            states.Slice(kept, live - kept).Clear();
+            if (kept < live)
+                states.Slice(kept, live - kept).Clear();
             count = kept;
         }
 
@@ -182,14 +202,17 @@ namespace SA.Animation
                 return (byte*)a < (byte*)(b + durations.Length) && (byte*)b < (byte*)(a + states.Length);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int Live(int count, int length)
         {
             var capacity = Capacity(length);
             return count < 0 ? 0 : count < capacity ? count : capacity;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static int Capacity(int length) => length < MaxStates ? length : MaxStates;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool FadedOut(float fade, float rate) => rate < 0f && fade <= 0f;
 
         static void Converge(Span<ClipState> states, ref int count, byte layer, ReadOnlySpan<ClipIndex> clips, ReadOnlySpan<float> weights, float seconds, bool synced, in PlayOptions options)
@@ -209,8 +232,10 @@ namespace SA.Animation
             count = kept;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static float NonNegative(float value) => value > 0f && Scalar.IsFinite(value) ? value : 0f;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Unit(float value) => value > 0f ? (value < 1f ? value : 1f) : 0f;
     }
 }

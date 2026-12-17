@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using SA.Motion.Numerics;
 
@@ -87,9 +86,9 @@ namespace SA.Animation.Content
 
         public static AssetId Hash(ReadOnlySpan<byte> data)
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            hash.AppendData(data);
-            return ContentWire.Id(hash.GetHashAndReset());
+            Span<byte> digest = stackalloc byte[32];
+            ContentSha256.Hash(data, digest);
+            return ContentWire.Id(digest);
         }
 
         static bool Text(string? text)

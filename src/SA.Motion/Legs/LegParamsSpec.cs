@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SA.Motion.Numerics;
 using SA.Motion.Tuning;
 
@@ -169,49 +170,55 @@ namespace SA.Motion.Legs
 
         public static LegParams Sanitize(in LegParams p) => Prepared(p, 1f);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static LegParams Prepared(in LegParams parameters, float bodyScale)
         {
             var standard = LegParams.Standard;
             var factor = Scalar.IsFinite(bodyScale) && bodyScale > 0f ? bodyScale : 1f;
             var p = parameters;
-            p.Weight = Bounded(LegParam.Weight, parameters.Weight, standard.Weight, factor);
-            p.WeightHalfLife = Bounded(LegParam.WeightHalfLife, parameters.WeightHalfLife, standard.WeightHalfLife, factor);
-            p.PlantHeight = Bounded(LegParam.PlantHeight, parameters.PlantHeight, standard.PlantHeight, factor);
-            p.ReleaseHeight = Bounded(LegParam.ReleaseHeight, parameters.ReleaseHeight, standard.ReleaseHeight, factor);
-            p.PlantRise = Bounded(LegParam.PlantRise, parameters.PlantRise, standard.PlantRise, factor);
-            p.ReleaseRise = Bounded(LegParam.ReleaseRise, parameters.ReleaseRise, standard.ReleaseRise, factor);
-            p.PlantSpeed = Bounded(LegParam.PlantSpeed, parameters.PlantSpeed, standard.PlantSpeed, factor);
-            p.PinRadius = Bounded(LegParam.PinRadius, parameters.PinRadius, standard.PinRadius, factor);
-            p.ReleaseDistance = Bounded(LegParam.ReleaseDistance, parameters.ReleaseDistance, standard.ReleaseDistance, factor);
-            p.BlendSeconds = Bounded(LegParam.BlendSeconds, parameters.BlendSeconds, standard.BlendSeconds, factor);
-            p.TurnPivot = Bounded(LegParam.TurnPivot, parameters.TurnPivot, standard.TurnPivot, factor);
-            p.HeelRoll = Bounded(LegParam.HeelRoll, parameters.HeelRoll, standard.HeelRoll, factor);
-            p.BallRoll = Bounded(LegParam.BallRoll, parameters.BallRoll, standard.BallRoll, factor);
-            p.RollBand = Bounded(LegParam.RollBand, parameters.RollBand, standard.RollBand, factor);
-            p.SlopeAlign = Bounded(LegParam.SlopeAlign, parameters.SlopeAlign, standard.SlopeAlign, factor);
-            p.MaxSlopeAlign = Bounded(LegParam.MaxSlopeAlign, parameters.MaxSlopeAlign, standard.MaxSlopeAlign, factor);
-            p.MaxWalkableSlope = Bounded(LegParam.MaxWalkableSlope, parameters.MaxWalkableSlope, standard.MaxWalkableSlope, factor);
-            p.TerrainFollow = Bounded(LegParam.TerrainFollow, parameters.TerrainFollow, standard.TerrainFollow, factor);
-            p.TerrainHalfLife = Bounded(LegParam.TerrainHalfLife, parameters.TerrainHalfLife, standard.TerrainHalfLife, factor);
-            p.MaxStepHeight = Bounded(LegParam.MaxStepHeight, parameters.MaxStepHeight, standard.MaxStepHeight, factor);
-            p.Softness = Bounded(LegParam.Softness, parameters.Softness, standard.Softness, factor);
-            p.MaxStretch = Bounded(LegParam.MaxStretch, parameters.MaxStretch, standard.MaxStretch, factor);
-            p.KneeFollow = Bounded(LegParam.KneeFollow, parameters.KneeFollow, standard.KneeFollow, factor);
-            p.PelvisWeight = Bounded(LegParam.PelvisWeight, parameters.PelvisWeight, standard.PelvisWeight, factor);
-            p.PelvisDrop = Bounded(LegParam.PelvisDrop, parameters.PelvisDrop, standard.PelvisDrop, factor);
-            p.PelvisRaise = Bounded(LegParam.PelvisRaise, parameters.PelvisRaise, standard.PelvisRaise, factor);
-            p.PelvisHalfLife = Bounded(LegParam.PelvisHalfLife, parameters.PelvisHalfLife, standard.PelvisHalfLife, factor);
+            p.Weight = ClampField(parameters.Weight, 0f, 1f, standard.Weight);
+            p.WeightHalfLife = ClampField(parameters.WeightHalfLife, 0f, 1f, standard.WeightHalfLife);
+            p.PlantHeight = ClampField(parameters.PlantHeight, 0f, 0.3f, standard.PlantHeight) * factor;
+            p.ReleaseHeight = ClampField(parameters.ReleaseHeight, 0f, 0.5f, standard.ReleaseHeight) * factor;
+            p.PlantRise = ClampField(parameters.PlantRise, 0f, 5f, standard.PlantRise) * factor;
+            p.ReleaseRise = ClampField(parameters.ReleaseRise, 0f, 10f, standard.ReleaseRise) * factor;
+            p.PlantSpeed = ClampField(parameters.PlantSpeed, 0f, 20f, standard.PlantSpeed) * factor;
+            p.PinRadius = ClampField(parameters.PinRadius, 0f, 1f, standard.PinRadius) * factor;
+            p.ReleaseDistance = ClampField(parameters.ReleaseDistance, 0f, 2f, standard.ReleaseDistance) * factor;
+            p.BlendSeconds = ClampField(parameters.BlendSeconds, 0f, 1f, standard.BlendSeconds);
+            p.TurnPivot = ClampField(parameters.TurnPivot, 0f, 1f, standard.TurnPivot);
+            p.HeelRoll = ClampField(parameters.HeelRoll, 0f, 1f, standard.HeelRoll);
+            p.BallRoll = ClampField(parameters.BallRoll, 0f, 1f, standard.BallRoll);
+            p.RollBand = ClampField(parameters.RollBand, 0f, 0.5f, standard.RollBand);
+            p.SlopeAlign = ClampField(parameters.SlopeAlign, 0f, 1f, standard.SlopeAlign);
+            p.MaxSlopeAlign = ClampField(parameters.MaxSlopeAlign, 0f, 1.2f, standard.MaxSlopeAlign);
+            p.MaxWalkableSlope = ClampField(parameters.MaxWalkableSlope, 0f, 1.5f, standard.MaxWalkableSlope);
+            p.TerrainFollow = ClampField(parameters.TerrainFollow, 0f, 1f, standard.TerrainFollow);
+            p.TerrainHalfLife = ClampField(parameters.TerrainHalfLife, 0f, 1f, standard.TerrainHalfLife);
+            p.MaxStepHeight = ClampField(parameters.MaxStepHeight, 0f, 1f, standard.MaxStepHeight) * factor;
+            p.Softness = ClampField(parameters.Softness, 0f, 0.3f, standard.Softness);
+            p.MaxStretch = ClampField(parameters.MaxStretch, 1f, 1.25f, standard.MaxStretch);
+            p.KneeFollow = ClampField(parameters.KneeFollow, 0f, 1f, standard.KneeFollow);
+            p.PelvisWeight = ClampField(parameters.PelvisWeight, 0f, 1f, standard.PelvisWeight);
+            p.PelvisDrop = ClampField(parameters.PelvisDrop, 0f, 1f, standard.PelvisDrop) * factor;
+            p.PelvisRaise = ClampField(parameters.PelvisRaise, 0f, 0.5f, standard.PelvisRaise) * factor;
+            p.PelvisHalfLife = ClampField(parameters.PelvisHalfLife, 0f, 1f, standard.PelvisHalfLife);
             p.ReleaseHeight = Scalar.Max(p.ReleaseHeight, p.PlantHeight);
             p.ReleaseRise = Scalar.Max(p.ReleaseRise, p.PlantRise);
             p.ReleaseDistance = Scalar.Max(p.ReleaseDistance, p.PinRadius);
             return p;
         }
 
-        static float Bounded(LegParam field, float value, float fallback, float factor)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static float ClampField(float value, float minimum, float maximum, float fallback)
         {
-            var bounds = Bounds(field);
-            var clamped = bounds.Clamp(value, fallback);
-            return bounds.ScalesWithBody ? clamped * factor : clamped;
+            if (!Scalar.IsFinite(value))
+                return fallback;
+            if (value < minimum)
+                return minimum;
+            if (value > maximum)
+                return maximum;
+            return value;
         }
 
         public static LegParams Scaled(in LegParams p, float factor)

@@ -23,7 +23,7 @@ namespace SA.Motion.Legs
             var room = length - start;
             if (room <= Scalar.MagnitudeEpsilon)
                 return start;
-            return start + room * (1f - (float)Math.Exp(-(distance - start) / room));
+            return start + room * (1f - MathF.Exp(-(distance - start) / room));
         }
 
         public static Float3 KneeDirection(Float3 hip, Float3 knee, Float3 ankle, Float3 forward, float follow) =>
@@ -38,6 +38,7 @@ namespace SA.Motion.Legs
             return Reach(Measure(hip, knee, ankle), goal, unitBend, softness, maxStretch);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static LegReach Leg(Float3 hip, Float3 knee, Float3 ankle, Float3 goal, Float3 forward, float follow, float softness, float maxStretch)
         {
             if (!hip.IsFinite || !knee.IsFinite || !ankle.IsFinite || !goal.IsFinite)
@@ -46,6 +47,7 @@ namespace SA.Motion.Legs
             return Reach(limb, goal, Bend(limb, forward, follow), softness, maxStretch);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Limb Measure(Float3 hip, Float3 knee, Float3 ankle)
         {
             var upper = knee - hip;
@@ -64,6 +66,7 @@ namespace SA.Motion.Legs
                 axisLength);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Bend(in Limb limb, Float3 forward, float follow)
         {
             var bent = limb.Upper - limb.Axis * Float3.Dot(limb.Upper, limb.Axis);
@@ -79,7 +82,7 @@ namespace SA.Motion.Legs
             return Normalize(fallback + (animated - fallback) * weight, animated);
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static LegReach Reach(in Limb limb, Float3 goal, Float3 bend, float softness, float maxStretch)
         {
             var length = limb.UpperLength + limb.LowerLength;
@@ -110,6 +113,7 @@ namespace SA.Motion.Legs
             return new LegReach(true, limb.Hip + middle, limb.Hip + end, upperTurn, LegMath.Unit(Quaternion.Multiply(lowerTurn, upperTurn)), stretch);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Sideways(in Limb limb, Float3 preferred, Float3 axis, float stretch)
         {
             var side = preferred - axis * Float3.Dot(preferred, axis);
@@ -121,6 +125,7 @@ namespace SA.Motion.Legs
             return side.LengthSquared > 1e-12f ? side / LegMath.Length(side) : Perpendicular(axis, new Float3(0f, 1f, 0f));
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Quaternion Turn(Float3 from, Float3 to, float length)
         {
             if (length < Scalar.MagnitudeEpsilon)
@@ -135,15 +140,18 @@ namespace SA.Motion.Legs
         static LegReach Unchanged(in Limb limb) =>
             new LegReach(false, limb.Knee, limb.Ankle, Quaternion.Identity, Quaternion.Identity, 1f);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Normalize(Float3 value, Float3 fallback)
         {
             var length = LegMath.Length(value);
             return Scalar.IsFinite(length) && length > Scalar.MagnitudeEpsilon ? value / length : fallback;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Float3 Perpendicular(Float3 axis, Float3 alternative) =>
-            Normalize(Float3.Cross(axis, Math.Abs(axis.X) < 0.8f ? new Float3(1f, 0f, 0f) : alternative), new Float3(0f, 0f, 1f));
+            Normalize(Float3.Cross(axis, MathF.Abs(axis.X) < 0.8f ? new Float3(1f, 0f, 0f) : alternative), new Float3(0f, 0f, 1f));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Unit(float value) => !Scalar.IsFinite(value) ? 0f : value < 0f ? 0f : value > 1f ? 1f : value;
 
         readonly struct Limb

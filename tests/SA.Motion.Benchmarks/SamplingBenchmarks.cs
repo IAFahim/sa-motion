@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using SA.Animation;
 using SA.Animation.Content;
 using SA.Motion.Numerics;
@@ -55,13 +54,17 @@ static class SamplingBenchmarks
         var times = new double[count];
         for (var i = 0; i < count; i++)
             times[i] = ((i * 26681) & (count - 1)) * duration / count;
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var hash = ContentSha256.Hasher.Create();
         for (var i = 0; i < times.Length; i += 13)
         {
             Check(clip!.Sample(times[i], reference, output));
-            hash.AppendData(MemoryMarshal.AsBytes(output.AsSpan()));
+            hash.Append(MemoryMarshal.AsBytes(output.AsSpan()));
         }
-        var hashes = Convert.ToHexString(SHA256.HashData(file)) + " " + Convert.ToHexString(hash.GetHashAndReset());
+        Span<byte> fileDigest = stackalloc byte[32];
+        Span<byte> sampleDigest = stackalloc byte[32];
+        ContentSha256.Hash(file, fileDigest);
+        hash.Finish(sampleDigest);
+        var hashes = Convert.ToHexString(fileDigest) + " " + Convert.ToHexString(sampleDigest);
         RunBatch();
         using var process = Process.GetCurrentProcess();
         var elapsed = new double[rounds];

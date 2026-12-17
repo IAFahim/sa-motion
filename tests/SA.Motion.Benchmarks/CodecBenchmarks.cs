@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using SA.Animation;
 using SA.Animation.Content;
 using SA.Motion.Numerics;
@@ -51,8 +50,8 @@ static class CodecBenchmarks
         Measure("CRC-32 per MiB", 8, () => AnimationCrc32.Of(input));
         Measure("packed clip", 2, () => Encode(true).Length);
         Measure("raw clip", 2, () => Encode(false).Length);
-        Console.WriteLine($"packed SHA-256: {Convert.ToHexString(SHA256.HashData(Encode(true)))}");
-        Console.WriteLine($"raw SHA-256:    {Convert.ToHexString(SHA256.HashData(Encode(false)))}");
+        Console.WriteLine($"packed SHA-256: {Sha256Hex(Encode(true))}");
+        Console.WriteLine($"raw SHA-256:    {Sha256Hex(Encode(false))}");
         rootPolicy = RootPolicy.Planar;
         for (var frame = 0; frame < frames; frame++)
         {
@@ -61,7 +60,14 @@ static class CodecBenchmarks
             root[frame] = new RigidPose(new Float3(0f, 0f, frame * .125f), Quaternion.Identity);
         }
         Measure("root-motion-only clip", 2, () => Encode(true).Length);
-        Console.WriteLine($"root-motion-only SHA-256: {Convert.ToHexString(SHA256.HashData(Encode(true)))}");
+        Console.WriteLine($"root-motion-only SHA-256: {Sha256Hex(Encode(true))}");
+    }
+
+    static string Sha256Hex(ReadOnlySpan<byte> data)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        ContentSha256.Hash(data, digest);
+        return Convert.ToHexString(digest);
     }
 
     static void Measure(string name, int iterations, Func<long> operation)

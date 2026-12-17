@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using SA.Motion.Numerics;
 
@@ -83,13 +82,11 @@ namespace SA.Animation.Content
         {
             if (bytes.Length < 128)
                 return default;
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             Span<byte> zero = stackalloc byte[32];
             zero.Clear();
-            hash.AppendData(bytes.Slice(0, 40));
-            hash.AppendData(zero);
-            hash.AppendData(bytes.Slice(72));
-            return ContentWire.Id(hash.GetHashAndReset());
+            Span<byte> digest = stackalloc byte[32];
+            ContentSha256.Hash3(bytes.Slice(0, 40), zero, bytes.Slice(72), digest);
+            return ContentWire.Id(digest);
         }
 
         public static AnimationError Verify(ReadOnlySpan<byte> bytes, Span<SacaChunk> directory, out int count, out SacaHeader header)

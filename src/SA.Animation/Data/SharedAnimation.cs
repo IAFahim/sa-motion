@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SA.Motion.Numerics;
 
@@ -34,16 +35,23 @@ namespace SA.Animation
         public readonly Quaternion Rotation;
         public RigidPose(Float3 position, Quaternion rotation) { Position = position; Rotation = rotation; }
         public static RigidPose Identity => new RigidPose(Float3.Zero, Quaternion.Identity);
-        public bool IsValid => Position.IsFinite && Rotation.IsValidRotation;
+        public bool IsValid
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Position.IsFinite && Rotation.IsValidRotation;
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Pose ToPose() => new Pose { Position = Position, Rotation = Rotation, Scale = Float3.One };
     }
 
     public static class RigidMath
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool UnitPose(in Pose pose) => pose.Position.IsFinite && UnitRotation(pose.Rotation)
             && pose.Scale.X == 1f && pose.Scale.Y == 1f && pose.Scale.Z == 1f;
 
-        public static bool UnitRotation(Quaternion q) => q.IsValidRotation && Math.Abs(Quaternion.Dot(q, q) - 1f) <= 1e-3f;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool UnitRotation(Quaternion q) => q.IsValidRotation && MathF.Abs(Quaternion.Dot(q, q) - 1f) <= 1e-3f;
 
         public static bool TryCompose(RigidPose a, RigidPose b, out RigidPose result)
         {

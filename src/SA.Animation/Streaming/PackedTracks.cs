@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SA.Motion.Numerics;
 
@@ -32,20 +33,35 @@ namespace SA.Animation
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool Decode(ReadOnlySpan<byte> bytes, out Quaternion rotation)
         {
             rotation = Quaternion.Identity;
             if (bytes.Length < 8)
                 return false;
-            var largest = Wire.Unsigned16(bytes);
-            var a = (short)Wire.Unsigned16(bytes.Slice(2));
-            var b = (short)Wire.Unsigned16(bytes.Slice(4));
-            var c = (short)Wire.Unsigned16(bytes.Slice(6));
+            return DecodeUnchecked(ref MemoryMarshal.GetReference(bytes), out rotation);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe bool Decode(byte* bytes, out Quaternion rotation) =>
+            DecodeUnchecked(ref *bytes, out rotation);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool DecodeUnchecked(ref byte bytes, out Quaternion rotation)
+        {
+            var largest = Wire.ReadU16(ref bytes, 0);
+            var a = (short)Wire.ReadU16(ref bytes, 2);
+            var b = (short)Wire.ReadU16(ref bytes, 4);
+            var c = (short)Wire.ReadU16(ref bytes, 6);
             if (largest > 3 || a == short.MinValue || b == short.MinValue || c == short.MinValue)
+            {
+                rotation = Quaternion.Identity;
                 return false;
-            var x = a * Range / 32767.0;
-            var y = b * Range / 32767.0;
-            var z = c * Range / 32767.0;
+            }
+            const double scale = Range / 32767.0;
+            var x = a * scale;
+            var y = b * scale;
+            var z = c * scale;
             var missing = (float)Math.Sqrt(Math.Max(0, 1 - (x * x + y * y + z * z)));
             var q = largest == 0 ? new Quaternion(missing, (float)x, (float)y, (float)z)
                 : largest == 1 ? new Quaternion((float)x, missing, (float)y, (float)z)
@@ -60,6 +76,7 @@ namespace SA.Animation
 
     public static class PackedPosition
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ValidRange(Float3 min, Float3 max) => min.IsFinite && max.IsFinite && min.X <= max.X && min.Y <= max.Y && min.Z <= max.Z;
 
         public static bool Encode(Float3 value, Float3 min, Float3 max, Span<byte> bytes)
@@ -73,18 +90,36 @@ namespace SA.Animation
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool Decode(ReadOnlySpan<byte> bytes, Float3 min, Float3 max, out Float3 value)
         {
             value = Float3.Zero;
             if (bytes.Length < 6 || !ValidRange(min, max))
                 return false;
-            value = new Float3(Expand(Wire.Unsigned16(bytes), min.X, max.X),
-                Expand(Wire.Unsigned16(bytes.Slice(2)), min.Y, max.Y),
-                Expand(Wire.Unsigned16(bytes.Slice(4)), min.Z, max.Z));
+            ref var r = ref MemoryMarshal.GetReference(bytes);
+            value = new Float3(Expand(Wire.ReadU16(ref r, 0), min.X, max.X),
+                Expand(Wire.ReadU16(ref r, 2), min.Y, max.Y),
+                Expand(Wire.ReadU16(ref r, 4), min.Z, max.Z));
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static unsafe bool Decode(byte* bytes, Float3 min, Float3 max, out Float3 value)
+        {
+            if (!ValidRange(min, max))
+            {
+                value = Float3.Zero;
+                return false;
+            }
+            ref var r = ref *bytes;
+            value = new Float3(Expand(Wire.ReadU16(ref r, 0), min.X, max.X),
+                Expand(Wire.ReadU16(ref r, 2), min.Y, max.Y),
+                Expand(Wire.ReadU16(ref r, 4), min.Z, max.Z));
             return true;
         }
 
         static ushort Quantize(float value, float min, float max) => min == max ? (ushort)0 : (ushort)Math.Round(((double)value - min) / ((double)max - min) * 65535.0, MidpointRounding.AwayFromZero);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static float Expand(ushort value, float min, float max) => (float)(min + ((double)max - min) * (value / 65535.0));
     }
 
@@ -177,34 +212,46 @@ namespace SA.Animation
             int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output) =>
             Decode(tracks, blocks, segment, samples, first, second, alpha, familyReference, output, true);
 
-        static AnimationError Decode(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> segment,
+        static unsafe AnimationError Decode(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> segment,
             int samples, int first, int second, float alpha, ReadOnlySpan<Pose> familyReference, Span<Pose> output, bool compact)
         {
-            if (familyReference.Length == 0 || familyReference.Length > SampleLocator.MaxBones || tracks.Length != 2 * familyReference.Length || (!compact && blocks.Length < tracks.Length)
-                || output.Length < familyReference.Length || samples < 1 || samples > 17 || first < 0 || first >= samples || second < 0 || second >= samples
+            var boneCount = familyReference.Length;
+            if (boneCount == 0 || boneCount > SampleLocator.MaxBones || tracks.Length != 2 * boneCount || (!compact && blocks.Length < tracks.Length)
+                || output.Length < boneCount || samples < 1 || samples > 17 || first < 0 || first >= samples || second < 0 || second >= samples
                 || !Scalar.IsFinite(alpha) || alpha < 0f || alpha > 1f)
                 return AnimationError.InvalidFrame;
             if (familyReference.Overlaps(output))
                 return AnimationError.AliasedBuffers;
+            var blockCount = blocks.Length;
+            var segLength = segment.Length;
             var nextBlock = 0;
-            for (var bone = 0; bone < familyReference.Length; bone++)
+            fixed (TrackDescription* tp = tracks)
+            fixed (TrackBlock* bp = blocks)
+            fixed (byte* sp = segment)
+            fixed (Pose* rp = familyReference)
+            fixed (Pose* op = output)
             {
-                var positionTrack = bone * 2;
-                var rotationTrack = positionTrack + 1;
-                var positionBlock = compact && tracks[positionTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : positionTrack;
-                var rotationBlock = compact && tracks[rotationTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : rotationTrack;
-                if (!RigidMath.UnitPose(familyReference[bone])
-                    || !Values(tracks, blocks, segment, positionTrack, positionBlock, first, second, familyReference[bone], out var p0, out var p1)
-                    || !Values(tracks, blocks, segment, rotationTrack, rotationBlock, first, second, familyReference[bone], out var q0, out var q1))
-                    return AnimationError.CorruptData;
-                var position = p0.Vector + (p1.Vector - p0.Vector) * alpha;
-                if (!position.IsFinite)
-                    return AnimationError.CorruptData;
-                output[bone] = new Pose { Position = position, Rotation = PoseMath.Nlerp(q0, q1, alpha), Scale = Float3.One };
+                for (var bone = 0; bone < boneCount; bone++)
+                {
+                    var positionTrack = bone * 2;
+                    var rotationTrack = positionTrack + 1;
+                    var positionBlock = compact && tp[positionTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : positionTrack;
+                    var rotationBlock = compact && tp[rotationTrack].Storage == TrackStorage.Dynamic ? nextBlock++ : rotationTrack;
+                    ref readonly var refPose = ref rp[bone];
+                    if (!RigidMath.UnitPose(in refPose)
+                        || !Values(tp, bp, blockCount, sp, segLength, positionTrack, positionBlock, first, second, in refPose, out var p0, out var p1)
+                        || !Values(tp, bp, blockCount, sp, segLength, rotationTrack, rotationBlock, first, second, in refPose, out var q0, out var q1))
+                        return AnimationError.CorruptData;
+                    var position = p0.Vector + (p1.Vector - p0.Vector) * alpha;
+                    if (!position.IsFinite)
+                        return AnimationError.CorruptData;
+                    op[bone] = new Pose { Position = position, Rotation = PoseMath.Nlerp(q0, q1, alpha), Scale = Float3.One };
+                }
             }
-            return !compact || nextBlock == blocks.Length ? AnimationError.None : AnimationError.CorruptData;
+            return !compact || nextBlock == blockCount ? AnimationError.None : AnimationError.CorruptData;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ValidDescription(in TrackDescription track, int index)
         {
             if (track.Bone != index / 2 || (int)track.Channel != index % 2 || track.Storage > TrackStorage.Dynamic)
@@ -214,14 +261,17 @@ namespace SA.Animation
             return track.Channel == TrackChannel.Position ? track.Constant.Vector.IsFinite && track.Constant.W == 0f : RigidMath.UnitRotation(track.Constant);
         }
 
-        static bool Values(ReadOnlySpan<TrackDescription> tracks, ReadOnlySpan<TrackBlock> blocks, ReadOnlySpan<byte> bytes, int trackIndex, int blockIndex,
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static unsafe bool Values(TrackDescription* tracks, TrackBlock* blocks, int blockCount, byte* bytes, int segLength, int trackIndex, int blockIndex,
             int first, int second, in Pose reference, out Quaternion a, out Quaternion b)
         {
-            a = default;
-            b = default;
             ref readonly var track = ref tracks[trackIndex];
-            if (!ValidDescription(track, trackIndex))
+            if (!ValidDescription(in track, trackIndex))
+            {
+                a = default;
+                b = default;
                 return false;
+            }
             if (track.Storage == TrackStorage.Default)
             {
                 a = b = track.Channel == TrackChannel.Position ? new Quaternion(reference.Position.X, reference.Position.Y, reference.Position.Z, 0f) : reference.Rotation;
@@ -232,22 +282,59 @@ namespace SA.Animation
                 a = b = track.Constant;
                 return true;
             }
-            if (blockIndex >= blocks.Length)
+            if ((uint)blockIndex >= (uint)blockCount)
+            {
+                a = default;
+                b = default;
                 return false;
+            }
             ref readonly var block = ref blocks[blockIndex];
             if (!Allowed(track.Channel, block.Encoding))
+            {
+                a = default;
+                b = default;
                 return false;
+            }
             var stride = Stride(block.Encoding);
-            var lastOffset = bytes.Length - stride;
+            var lastOffset = segLength - stride;
             var firstOffset = (long)block.Offset + first * stride;
             var secondOffset = (long)block.Offset + second * stride;
-            if (lastOffset < 0 || (ulong)firstOffset > (uint)lastOffset || (ulong)secondOffset > (uint)lastOffset
-                || !ReadValue(bytes.Slice((int)firstOffset, stride), block, out a))
+            if (bytes == null || lastOffset < 0 || (ulong)firstOffset > (uint)lastOffset || (ulong)secondOffset > (uint)lastOffset
+                || !ReadValue(bytes + (int)firstOffset, in block, out a))
+            {
+                a = default;
+                b = default;
                 return false;
+            }
             if (first != second)
-                return ReadValue(bytes.Slice((int)secondOffset, stride), block, out b);
+                return ReadValue(bytes + (int)secondOffset, in block, out b);
             b = a;
             return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static unsafe bool ReadValue(byte* data, in TrackBlock block, out Quaternion value)
+        {
+            if (block.Encoding == TrackEncoding.Quaternion8)
+                return PackedRotation.Decode(data, out value);
+            if (block.Encoding == TrackEncoding.Quaternion32)
+            {
+                value = Wire.Rotation(data);
+                return RigidMath.UnitRotation(value);
+            }
+            Float3 position;
+            if (block.Encoding == TrackEncoding.Position16)
+            {
+                if (!PackedPosition.Decode(data, block.Min, block.Max, out position))
+                {
+                    value = default;
+                    return false;
+                }
+            }
+            else
+                position = Wire.Vector(data);
+            value = new Quaternion(position.X, position.Y, position.Z, 0f);
+            return position.IsFinite;
         }
 
         static bool ReadValue(ReadOnlySpan<byte> data, in TrackBlock block, out Quaternion value)
@@ -274,24 +361,74 @@ namespace SA.Animation
             return position.IsFinite;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static int Stride(TrackEncoding encoding) => encoding == TrackEncoding.Position16 ? 6 : encoding == TrackEncoding.Quaternion8 ? 8 : encoding == TrackEncoding.Position32 ? 12 : encoding == TrackEncoding.Quaternion32 ? 16 : 0;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool Allowed(TrackChannel channel, TrackEncoding encoding) => channel == TrackChannel.Position
             ? encoding == TrackEncoding.Position16 || encoding == TrackEncoding.Position32
             : encoding == TrackEncoding.Quaternion8 || encoding == TrackEncoding.Quaternion32;
     }
 
-    internal static class Wire
+    internal static unsafe class Wire
     {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool Fits(int total, int offset, int length) => offset >= 0 && length >= 0 && offset <= total && length <= total - offset;
-        internal static ushort Unsigned16(ReadOnlySpan<byte> bytes) => (ushort)(bytes[0] | bytes[1] << 8);
-        internal static unsafe float Single(ReadOnlySpan<byte> bytes)
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ushort ReadU16(ref byte p, int byteOffset)
         {
-            var bits = bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24;
-            return *(float*)&bits;
+#if NET5_0_OR_GREATER
+            if (BitConverter.IsLittleEndian)
+                return Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref p, byteOffset));
+            return (ushort)(Unsafe.Add(ref p, byteOffset) | Unsafe.Add(ref p, byteOffset + 1) << 8);
+#else
+            fixed (byte* bp = &p)
+                return (ushort)(bp[byteOffset] | bp[byteOffset + 1] << 8);
+#endif
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ushort Unsigned16(ReadOnlySpan<byte> bytes) => ReadU16(ref MemoryMarshal.GetReference(bytes), 0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float Single(ref byte p, int byteOffset)
+        {
+#if NET5_0_OR_GREATER
+            if (BitConverter.IsLittleEndian)
+                return Unsafe.ReadUnaligned<float>(ref Unsafe.Add(ref p, byteOffset));
+            var bits = Unsafe.Add(ref p, byteOffset)
+                | (Unsafe.Add(ref p, byteOffset + 1) << 8)
+                | (Unsafe.Add(ref p, byteOffset + 2) << 16)
+                | (Unsafe.Add(ref p, byteOffset + 3) << 24);
+            return *(float*)&bits;
+#else
+            fixed (byte* bp = &p)
+            {
+                var bits = bp[byteOffset] | bp[byteOffset + 1] << 8 | bp[byteOffset + 2] << 16 | bp[byteOffset + 3] << 24;
+                return *(float*)&bits;
+            }
+#endif
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static float Single(ReadOnlySpan<byte> bytes) => Single(ref MemoryMarshal.GetReference(bytes), 0);
         internal static double Double(ReadOnlySpan<byte> bytes) => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(bytes));
-        internal static Float3 Vector(ReadOnlySpan<byte> bytes) => new Float3(Single(bytes), Single(bytes.Slice(4)), Single(bytes.Slice(8)));
-        internal static Quaternion Rotation(ReadOnlySpan<byte> bytes) => new Quaternion(Single(bytes), Single(bytes.Slice(4)), Single(bytes.Slice(8)), Single(bytes.Slice(12)));
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Float3 Vector(ReadOnlySpan<byte> bytes)
+        {
+            ref var r = ref MemoryMarshal.GetReference(bytes);
+            return new Float3(Single(ref r, 0), Single(ref r, 4), Single(ref r, 8));
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Float3 Vector(byte* p) => new Float3(Single(ref *p, 0), Single(ref *p, 4), Single(ref *p, 8));
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Quaternion Rotation(ReadOnlySpan<byte> bytes)
+        {
+            ref var r = ref MemoryMarshal.GetReference(bytes);
+            return new Quaternion(Single(ref r, 0), Single(ref r, 4), Single(ref r, 8), Single(ref r, 12));
+        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static Quaternion Rotation(byte* p) => new Quaternion(Single(ref *p, 0), Single(ref *p, 4), Single(ref *p, 8), Single(ref *p, 12));
         internal static AssetId Id(ReadOnlySpan<byte> bytes) => new AssetId(BinaryPrimitives.ReadUInt64LittleEndian(bytes), BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(8)), BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(16)), BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(24)));
     }
 }
