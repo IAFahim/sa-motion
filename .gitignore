@@ -3,3 +3,5 @@
 artifacts/
 TestResults/
 testdata/eval-only/
+__pycache__/
+*.pyc

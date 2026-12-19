@@ -31,7 +31,6 @@ CF1 = Path(__file__).resolve().parents[1]
 DEFAULT_DIR = Path("/home/i/ruk2/Temp/sa/c08-full")
 HARNESS_DIR = Path("/tmp/c08batch")
 
-# 6-clip packed-vs-raw subset (base take names, without the Armature| prefix).
 SUBSET = ["Idle_Loop", "Walk_Loop", "Sprint_Loop",
           "Walk_Carry_Loop", "Idle", "Kyle_Walk"]
 
