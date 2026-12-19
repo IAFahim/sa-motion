@@ -49,6 +49,58 @@ namespace SA.Animation.Content
             return SegmentDecoder.DecodeCompact(Tracks, segment.Blocks, segment.Bytes, segment.SampleCount,
                 frame.First - segment.FirstSample, frame.Second - segment.FirstSample, frame.Alpha, familyReference, output);
         }
+
+        public int KeyScratchLength => SegmentKeys.Length(SampleLocator.SegmentIntervals + 1, BoneCount);
+
+        public AnimationError SampleMany(ReadOnlySpan<double> seconds, ReadOnlySpan<Pose> familyReference, Span<Pose> output, Span<Pose> keys, Span<int> pending)
+        {
+            var bones = BoneCount;
+            if (familyReference.Length != bones || pending.Length < seconds.Length || (long)output.Length < (long)seconds.Length * bones || keys.Length < KeyScratchLength)
+                return AnimationError.InvalidFrame;
+            if (Overlaps(familyReference, output) || Overlaps((ReadOnlySpan<Pose>)keys, output) || Overlaps(seconds, output) || Overlaps((ReadOnlySpan<int>)pending, output)
+                || Overlaps(familyReference, keys) || Overlaps(seconds, keys) || Overlaps((ReadOnlySpan<int>)pending, keys))
+                return AnimationError.AliasedBuffers;
+            for (var i = 0; i < seconds.Length; i++)
+            {
+                var error = SampleLocator.Locate(Duration, SampleCount, seconds[i], Loop, out var frame);
+                if (error != AnimationError.None)
+                    return error;
+                if (frame.Segment >= Segments.Length)
+                    return AnimationError.InvalidFrame;
+                pending[i] = frame.Segment;
+            }
+            for (var i = 0; i < seconds.Length; i++)
+            {
+                var segmentIndex = pending[i];
+                if (segmentIndex < 0)
+                    continue;
+                var segment = Segments[segmentIndex];
+                var error = SegmentKeys.ExpandCompact(Tracks, segment.Blocks, segment.Bytes, segment.SampleCount, familyReference, keys);
+                if (error != AnimationError.None)
+                    return error;
+                for (var j = i; j < seconds.Length; j++)
+                {
+                    if (pending[j] != segmentIndex)
+                        continue;
+                    pending[j] = -1;
+                    SampleLocator.Locate(Duration, SampleCount, seconds[j], Loop, out var frame);
+                    error = SegmentKeys.Interpolate(keys, bones, segment.SampleCount, frame.First - segment.FirstSample, frame.Second - segment.FirstSample,
+                        frame.Alpha, output.Slice(j * bones, bones));
+                    if (error != AnimationError.None)
+                        return error;
+                }
+            }
+            return AnimationError.None;
+        }
+
+        static unsafe bool Overlaps<TInput, TOutput>(ReadOnlySpan<TInput> input, Span<TOutput> output) where TInput : unmanaged where TOutput : unmanaged
+        {
+            if (input.IsEmpty || output.IsEmpty)
+                return false;
+            fixed (TInput* a = input)
+            fixed (TOutput* b = output)
+                return (byte*)a < (byte*)(b + output.Length) && (byte*)b < (byte*)(a + input.Length);
+        }
     }
 
     public static class SharedClipReader

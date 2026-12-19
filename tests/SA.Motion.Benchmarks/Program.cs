@@ -16,6 +16,12 @@ if (args.Length == 1 && args[0] == "sampling")
     return;
 }
 
+if (args.Length == 2 && args[0] == "crowd" && (args[1] == "each" || args[1] == "many"))
+{
+    SamplingBenchmarks.Crowd(args[1] == "many");
+    return;
+}
+
 if (args.Length == 1 && args[0] == "codec")
 {
     CodecBenchmarks.Run();
