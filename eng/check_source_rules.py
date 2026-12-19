@@ -1,6 +1,8 @@
+import io
 import os
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -49,6 +51,14 @@ for path in root.rglob("*.cs"):
         offenders.append(f"{relative}: hidden switch, reads the environment. Use an inspector field or a menu item")
     if demo_sample(relative) and harness_name.search(path.stem):
         offenders.append(f"{relative}: test harness in a demo sample. Run it from an Editor menu item or a test")
+
+for path in sorted(root.rglob("*.py")):
+    relative = path.relative_to(root)
+    if (skipped | {"__pycache__"}) & set(relative.parts):
+        continue
+    for token in tokenize.generate_tokens(io.StringIO(path.read_text()).readline):
+        if token.type == tokenize.COMMENT and not (token.start[0] == 1 and token.string.startswith("#!")):
+            offenders.append(f"{relative}:{token.start[0]}: comment")
 
 for folder in demo_folders:
     for path in sorted((project / folder).rglob("*")):
