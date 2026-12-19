@@ -153,14 +153,53 @@ public class SegmentKeysTests
         Assert.Equal(AnimationError.InvalidFrame, SegmentKeys.Interpolate(keys, Bones, segment.SampleCount, 0, 1, .5f, output.AsSpan(0, Bones - 1)));
         keys.AsSpan(0, keys.Length).CopyTo(shared);
         Assert.Equal(AnimationError.AliasedBuffers, SegmentKeys.Interpolate(shared.AsSpan(0, keys.Length), Bones, segment.SampleCount, 0, 1, .5f, shared.AsSpan(keys.Length - 1, Bones)));
-        keys[Bones + 5].Position.X = float.MaxValue;
-        keys[5].Position.X = -float.MaxValue;
+        var planes = MemoryMarshal.Cast<Pose, float>(keys.AsSpan());
+        planes[5] = -float.MaxValue;
+        planes[7 * Bones + 5] = float.MaxValue;
         Assert.Equal(AnimationError.CorruptData, SegmentKeys.Interpolate(keys, Bones, segment.SampleCount, 0, 1, .5f, output));
         Assert.Equal(0, SegmentKeys.Length(0, Bones));
         Assert.Equal(0, SegmentKeys.Length(18, Bones));
         Assert.Equal(0, SegmentKeys.Length(17, SampleLocator.MaxBones + 1));
         Assert.Equal(17 * Bones, clip.KeyScratchLength);
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    [InlineData(37)]
+    public void InterpolationMatchesScalarNlerpBitsForEdgeKeys(int bones)
+    {
+        const int samples = 3;
+        float[] palette = [0f, -0f, 1e-30f, -1e-30f, 1e-4f, .5f, -.5f, 1f, -1f, 1e20f, -1e20f, float.NaN, float.PositiveInfinity, float.NegativeInfinity];
+        var random = new Random(bones * 977);
+        var keys = new Pose[SegmentKeys.Length(samples, bones)];
+        var planes = MemoryMarshal.Cast<Pose, float>(keys.AsSpan());
+        for (var sample = 0; sample < samples; sample++)
+            for (var plane = 0; plane < 7; plane++)
+                for (var bone = 0; bone < bones; bone++)
+                    planes[(sample * 7 + plane) * bones + bone] = plane < 3 ? (float)(random.NextDouble() * 2000 - 1000)
+                        : random.Next(3) == 0 ? palette[random.Next(palette.Length)] : (float)(random.NextDouble() * 2 - 1);
+        var expected = new Pose[bones];
+        var actual = new Pose[bones];
+        for (var first = 0; first < samples; first++)
+            for (var second = 0; second < samples; second++)
+                foreach (var alpha in new[] { 0f, 1e-7f, .25f, .5f, .9999999f, 1f })
+                {
+                    for (var bone = 0; bone < bones; bone++)
+                    {
+                        var p0 = Plane(planes, bones, first, bone, 0);
+                        var p1 = Plane(planes, bones, second, bone, 0);
+                        var q0 = new Quaternion(planes[(first * 7 + 3) * bones + bone], planes[(first * 7 + 4) * bones + bone], planes[(first * 7 + 5) * bones + bone], planes[(first * 7 + 6) * bones + bone]);
+                        var q1 = new Quaternion(planes[(second * 7 + 3) * bones + bone], planes[(second * 7 + 4) * bones + bone], planes[(second * 7 + 5) * bones + bone], planes[(second * 7 + 6) * bones + bone]);
+                        expected[bone] = new Pose { Position = p0 + (p1 - p0) * alpha, Rotation = PoseMath.Nlerp(q0, q1, alpha), Scale = Float3.One };
+                    }
+                    Assert.Equal(AnimationError.None, SegmentKeys.Interpolate(keys, bones, samples, first, second, alpha, actual));
+                    Assert.True(SameBits(expected, actual), $"keys {first} {second} at {alpha} differ");
+                }
+    }
+
+    static Float3 Plane(ReadOnlySpan<float> planes, int bones, int sample, int bone, int plane) =>
+        new(planes[(sample * 7 + plane) * bones + bone], planes[(sample * 7 + plane + 1) * bones + bone], planes[(sample * 7 + plane + 2) * bones + bone]);
 
     [Fact]
     public void WarmSampleManyAllocatesNothing()
