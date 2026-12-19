@@ -16,7 +16,7 @@ Add `com.sa.motion.unity` and `com.sa.unity.reactions` to the project manifest n
 
 ## Demo
 
-Import the `Reactions Demo` sample, build the SA Showcase Kyle prefabs, then run `Tools/SA/Build Reactions Demo` and open `Assets/ReactionsDemo/ReactionsDemo.unity`. Keys 1 to 4 deliver a shove, a front shove, a head hit and a knockdown; the same hits also run on a timer. See `docs/demo.md` in the repository for what it shows and what it does not.
+Import the `Reactions Demo` sample and run `Tools/SA/Build Reactions Demo`. It builds and opens the demo with the Humanoid Clips mannequin (`com.humanoid.clips`), in `Assets/ReactionsDemo/ReactionsDemoUAL.unity`; `Tools/SA/Build Reactions Demo (UAL)` does the same. When the project has a Robot Kyle set up as `Assets/SA Demo/Kyle SA Cpu.prefab` with `Assets/SA Demo/UpperBody.mask`, the first menu builds the Kyle version instead, in `Assets/ReactionsDemo/ReactionsDemo.unity`. No package ships Robot Kyle, and the Console says which version was built. Keys 1 to 4 deliver a shove, a front shove, a head hit and a knockdown; the same hits also run on a timer. See `docs/demo.md` in the repository for what it shows and what it does not.
 
 ## Limits
 

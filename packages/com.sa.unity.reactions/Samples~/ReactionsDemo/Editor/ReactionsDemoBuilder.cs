@@ -15,7 +15,7 @@ public static class ReactionsDemoBuilder
     const string UpperBodyMask = "Assets/SA Demo/UpperBody.mask";
     const string UalModels = "Packages/com.humanoid.clips/Models/";
     static readonly string[] UalLocomotion = { "Walk_Loop", "Jog_Fwd_Loop", "Sprint_Loop" };
-    const string KyleAssets = "Robot Kyle and UpperBody.mask are required. Use Build Reactions Demo (UAL) with the Humanoid Clips package.";
+    const string KyleMissing = "Robot Kyle is not in this project (" + Source + " and " + UpperBodyMask + "), so this built the Humanoid Clips version instead. Add those two assets and choose this menu again to build the Kyle version.";
 
     [MenuItem("Tools/SA/Build Reactions Demo")]
     static void OpenKyle() => OpenOrBuild("ReactionsDemo", Build);
@@ -35,6 +35,9 @@ public static class ReactionsDemoBuilder
             return;
         }
         var result = build();
+        var built = AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null ? path : Directory + "ReactionsDemoUAL.unity";
+        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(built) != null && EditorSceneManager.GetActiveScene().path != built)
+            EditorSceneManager.OpenScene(built);
         if (result.StartsWith("built ", StringComparison.Ordinal))
             Debug.Log("SA: " + result);
         else
@@ -49,7 +52,10 @@ public static class ReactionsDemoBuilder
         var source = AssetDatabase.LoadAssetAtPath<GameObject>(Source);
         var upper = AssetDatabase.LoadAssetAtPath<AvatarMask>(UpperBodyMask);
         if (source == null || upper == null)
-            return KyleAssets;
+        {
+            var ual = BuildUal();
+            return ual.StartsWith("built ", StringComparison.Ordinal) ? KyleMissing + " " + ual : ual;
+        }
         EnsureFolder();
         var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Ragdoll.prefab") ?? MakePrefab(source, "Kyle Ragdoll", upper, true);
         var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Inertial.prefab") ?? MakePrefab(source, "Kyle Inertial", upper, false);
