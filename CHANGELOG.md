@@ -1,6 +1,8 @@
 Unreleased
 ----------
 
+- `SharedClip.SampleMany` samples many characters on one clip in one call. It expands each segment it needs once into caller scratch (`KeyScratchLength` poses, `SegmentKeys.ExpandCompact`) and interpolates every character on that segment from the expanded keys (`SegmentKeys.Interpolate`). The output is bit-identical to calling `Sample` per character, and a warm call allocates nothing. `dotnet tests/SA.Motion.Benchmarks/bin/Release/net10.0/SA.Motion.Benchmarks.dll crowd each|many` compares the two.
+- On .NET hosts with hardware `Vector256`, `SegmentKeys.Interpolate` processes eight bones per step with bit-identical results to the scalar path. The netstandard2.1 build, and so the Unity bridge, keeps the scalar loop.
 - The leg solver (`Fulcrum`, `LegRig`, `Planting`, `SoftReach`) and `CriticalSpring` compute `Asin`, `Acos`, `Atan2`, `Exp` and `Cos` in double precision and round once, as they did before the ARMv8/inlining optimization. Their output bits are the pre-optimization bits again and no longer depend on the host's single-precision C runtime. `HostExactTests` pins them, and `eng/check_source_rules.py` rejects `MathF` transcendentals under `src/`.
 - SA Motion Unity Bridge 0.1.2 adds compact flat clip storage and span-only segment sampling for Burst jobs. Packed reads preserve the existing clip bytes and sampled poses.
 - Shape and family descriptors check out with LF on all platforms.
