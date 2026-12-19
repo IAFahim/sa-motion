@@ -31,7 +31,7 @@ namespace SA.Motion.Mechanics
             var rate = 2f * Ln2 / halfLife;
             var offset = value - goal;
             var momentum = velocity + offset * rate;
-            var decay = MathF.Exp(-rate * deltaTime);
+            var decay = (float)Math.Exp(-rate * deltaTime);
             var next = new SpringState
             {
                 Value = decay * (offset + momentum * deltaTime) + goal,

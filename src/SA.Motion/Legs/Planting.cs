@@ -29,7 +29,7 @@ namespace SA.Motion.Legs
             WalkableWithin(ground, up, SlopeLimit(maxSlope));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static float SlopeLimit(float maxSlope) => MathF.Cos(Scalar.IsFinite(maxSlope) ? maxSlope : 0f);
+        internal static float SlopeLimit(float maxSlope) => (float)Math.Cos(Scalar.IsFinite(maxSlope) ? maxSlope : 0f);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static bool WalkableWithin(in GroundHit ground, Float3 up, float slopeLimit)

@@ -51,6 +51,7 @@ Also: press Play on defaults must give a sensible result, so nothing teleports, 
 - Pure functions over `readonly` data. Same input, same output. No hidden state, no statics that change.
 - Total functions: every input has a defined output. Return a default or a diagnostic. Do not throw on bad data.
 - Plain structs with `StructLayout.Sequential`. No managed allocation per call. No reflection. No LINQ.
+- Same bits on every host. In `src/`, transcendentals run in double precision and round once: `(float)Math.Asin(x)`, never `MathF.Asin(x)`. On Linux x64, `MathF.Asin` and `MathF.Atan2` differ from the double result in 7% and 16% of random inputs in [-1, 1], and the single-precision C runtime functions behind `MathF` are not required to agree between Linux, macOS and Windows. `MathF.Sqrt`, `Abs`, `Floor`, `Min` and `Max` are exact and stay. `HostExactTests` pins the leg solver's bits on all three CI hosts.
 - Small orthogonal pieces that compose. If you delete a piece, only its own tests fail.
 - Do not rename or reformat code you did not need to change.
 

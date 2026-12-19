@@ -31,6 +31,8 @@ def demo_sample(relative):
     return False
 
 
+single_transcendental = re.compile(r"\bMathF\.(?:Sin|Cos|Tan|Asin|Acos|Atan|Atan2|Sinh|Cosh|Tanh|Asinh|Acosh|Atanh|SinCos|Exp|Log|Log2|Log10|Pow|Cbrt)\s*\(")
+
 offenders = []
 for path in root.rglob("*.cs"):
     relative = path.relative_to(root)
@@ -39,6 +41,8 @@ for path in root.rglob("*.cs"):
     raw = path.read_text()
     code = strings.sub('""', raw)
     offenders += [f"{relative}: {name}" for name, found in forbidden.items() if found(code)]
+    if relative.parts[0] == "src" and single_transcendental.search(code):
+        offenders.append(f"{relative}: single-precision transcendental. Use (float)Math.X(value): MathF results differ between hosts")
     if not ships_to_people(relative):
         continue
     names = set(temp_constant.findall(raw))

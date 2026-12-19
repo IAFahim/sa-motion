@@ -23,7 +23,7 @@ namespace SA.Motion.Legs
             var room = length - start;
             if (room <= Scalar.MagnitudeEpsilon)
                 return start;
-            return start + room * (1f - MathF.Exp(-(distance - start) / room));
+            return start + room * (1f - (float)Math.Exp(-(distance - start) / room));
         }
 
         public static Float3 KneeDirection(Float3 hip, Float3 knee, Float3 ankle, Float3 forward, float follow) =>
