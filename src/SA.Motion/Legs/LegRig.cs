@@ -255,12 +255,12 @@ namespace SA.Motion.Legs
             var cosine = Float3.Dot(toHip, arm);
             var sine = Float3.Dot(toHip, Float3.Cross(axis, arm));
             var amplitude = MathF.Sqrt(cosine * cosine + sine * sine);
-            var closest = MathF.Atan2(sine, cosine);
+            var closest = (float)Math.Atan2(sine, cosine);
             if (!(amplitude > Scalar.MagnitudeEpsilon) || !(closest > 0f))
                 return target;
             var needed = (Float3.Dot(toHip, toHip) + Float3.Dot(arm, arm) - radius * radius) / (2f * amplitude);
-            var roll = needed >= 1f ? closest : closest - MathF.Acos(Scalar.Max(-1f, needed));
-            var heelUp = -MathF.Asin(Clamp(Float3.Dot(sole, normal) / soleLength, -1f, 1f));
+            var roll = needed >= 1f ? closest : closest - (float)Math.Acos(Scalar.Max(-1f, needed));
+            var heelUp = -(float)Math.Asin(Clamp(Float3.Dot(sole, normal) / soleLength, -1f, 1f));
             roll = Clamp(roll, 0f, Scalar.Max(0f, ToeOffPitch - heelUp)) * gate;
             if (!(roll > 0f))
                 return target;

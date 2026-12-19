@@ -18,7 +18,7 @@ namespace SA.Motion.Legs
             if (!Scalar.IsFinite(length) || length <= Scalar.MagnitudeEpsilon || !normal.IsFinite)
                 return 0f;
             var sine = Float3.Dot(sole / length, normal);
-            return MathF.Asin(sine < -1f ? -1f : sine > 1f ? 1f : sine);
+            return (float)Math.Asin(sine < -1f ? -1f : sine > 1f ? 1f : sine);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -53,7 +53,7 @@ namespace SA.Motion.Legs
             if (!(flatSquared > Scalar.MagnitudeEpsilon * Scalar.MagnitudeEpsilon))
                 return turned;
             var soleLength = MathF.Sqrt(soleSquared);
-            var pitch = MathF.Asin(Scalar.Max(-1f, Scalar.Min(1f, soleHeight / soleLength)));
+            var pitch = (float)Math.Asin(Scalar.Max(-1f, Scalar.Min(1f, soleHeight / soleLength)));
             var heelShare = ToeUp(pitch, rollBand);
             var rolled = (1f - heelShare) * Unit(ballRoll) * (1f - along) - heelShare * Unit(heelRoll) * along;
             var level = flat * (soleLength / MathF.Sqrt(flatSquared));
@@ -74,7 +74,7 @@ namespace SA.Motion.Legs
             if (!Scalar.IsFinite(sine) || sine <= Scalar.MagnitudeEpsilon)
                 return foot;
             var limit = Scalar.IsFinite(maxAngle) ? Scalar.Max(0f, maxAngle) : 0f;
-            var angle = Scalar.Min(2f * MathF.Atan2(sine, tilt.W), limit) * Unit(weight);
+            var angle = Scalar.Min(2f * (float)Math.Atan2(sine, tilt.W), limit) * Unit(weight);
             return LegMath.Unit(Quaternion.Multiply(Quaternion.AxisAngle(tilt.Vector / sine, angle), foot));
         }
 
