@@ -1,6 +1,7 @@
 Unreleased
 ----------
 
+- The leg solver (`Fulcrum`, `LegRig`, `Planting`, `SoftReach`) and `CriticalSpring` compute `Asin`, `Acos`, `Atan2`, `Exp` and `Cos` in double precision and round once, as they did before the ARMv8/inlining optimization. Their output bits are the pre-optimization bits again and no longer depend on the host's single-precision C runtime. `HostExactTests` pins them, and `eng/check_source_rules.py` rejects `MathF` transcendentals under `src/`.
 - SA Motion Unity Bridge 0.1.2 adds compact flat clip storage and span-only segment sampling for Burst jobs. Packed reads preserve the existing clip bytes and sampled poses.
 - Shape and family descriptors check out with LF on all platforms.
 - SA Timeline Clips 0.1.2, SA IK 0.1.2 and SA Reactions 0.2.2 require SA 0.4.0 and SA Motion Unity Bridge 0.1.2. SA Reactions also requires SA IK 0.1.2.
