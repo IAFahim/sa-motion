@@ -18,12 +18,20 @@ step() {
   if "$@" >"artifacts/verify/$name.log" 2>&1; then status=pass; else status=FAIL; failures=$((failures + 1)); fi
   rows+=("$name|$status|$((SECONDS - started))")
   printf '%-30s %-5s %4ss\n' "$name" "$status" "$((SECONDS - started))"
+  if [ "$status" = FAIL ]; then
+    grep -E -A 20 '^[[:space:]]*Failed [^!]|error [A-Z]+[0-9]+|Test Run Aborted|exited with error|Unhandled exception' "artifacts/verify/$name.log" | head -n 200 || true
+    echo "--- last 40 lines of artifacts/verify/$name.log"
+    tail -n 40 "artifacts/verify/$name.log"
+  fi
 }
 
 step source-rules "$python" eng/check_source_rules.py
 for project in tests/*/*.csproj; do
   case "$project" in *PackageSmoke*|*Benchmarks*) continue ;; esac
   step "dotnet-$(basename "$(dirname "$project")")" eng/dotnet_test.sh "$project"
+done
+for project in tests/*Benchmarks*/*.csproj tools/*/*.csproj; do
+  step "build-$(basename "$(dirname "$project")")" eng/dotnet_build.sh "$project"
 done
 
 if [ "$unity" = 1 ]; then
