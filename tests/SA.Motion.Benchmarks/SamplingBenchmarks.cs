@@ -13,23 +13,105 @@ static class SamplingBenchmarks
         Measure("dense raw", 64, 1, false);
     }
 
-    static void Measure(string name, int bones, int animatedEvery, bool packed)
+    public static void Crowd(bool many)
     {
-        const int frames = 129, count = 32768, rounds = 5;
+        CrowdCase("dense packed crowd", 64, 1, true, many);
+        CrowdCase("sparse packed crowd", 128, 3, true, many);
+        CrowdCase("dense raw crowd", 64, 1, false, many);
+    }
+
+    static void CrowdCase(string name, int bones, int animatedEvery, bool packed, bool many)
+    {
+        const int characters = 1024, frames = 120, rounds = 5;
         const double duration = 2;
-        var parents = new int[bones];
+        var reference = Reference(bones);
+        var clip = Load(bones, animatedEvery, packed, duration, reference, out _, out _);
+        var phases = new double[characters];
+        var speeds = new double[characters];
+        for (var i = 0; i < characters; i++)
+        {
+            phases[i] = ((i * 26681) & 32767) * duration / 32768;
+            speeds[i] = .75 + (i % 7) * .0625;
+        }
+        var seconds = new double[characters];
+        var output = new Pose[characters * bones];
+        var expected = new Pose[characters * bones];
+        var keys = new Pose[clip.KeyScratchLength];
+        var pending = new int[characters];
+        var hash = ContentSha256.Hasher.Create();
+        for (var frame = 0; frame < frames; frame += 7)
+        {
+            Times(frame);
+            for (var i = 0; i < characters; i++)
+                Check(clip.Sample(seconds[i], reference, expected.AsSpan(i * bones, bones)));
+            Check(clip.SampleMany(seconds, reference, output, keys, pending));
+            if (!MemoryMarshal.AsBytes(output.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(expected.AsSpan())))
+                throw new InvalidOperationException(name + ": SampleMany differs from Sample at frame " + frame);
+            hash.Append(MemoryMarshal.AsBytes(output.AsSpan()));
+        }
+        Span<byte> digest = stackalloc byte[32];
+        hash.Finish(digest);
+        RunFrames();
+        var elapsed = new double[rounds];
+        var allocations = new long[rounds];
+        float sum = 0;
+        for (var round = 0; round < rounds; round++)
+        {
+            var bytesBefore = GC.GetAllocatedBytesForCurrentThread();
+            var start = Stopwatch.GetTimestamp();
+            sum += RunFrames();
+            elapsed[round] = Stopwatch.GetElapsedTime(start).TotalMicroseconds / ((double)characters * frames);
+            allocations[round] = GC.GetAllocatedBytesForCurrentThread() - bytesBefore;
+        }
+        Array.Sort(elapsed);
+        Array.Sort(allocations);
+        Console.WriteLine($"{name}: {bones} bones, {characters} characters, {(many ? "SampleMany" : "Sample each")}; {elapsed[rounds / 2]:F3} us/sample, {allocations[rounds / 2]} B/batch; {sum:R}; {Convert.ToHexString(digest)}");
+
+        void Times(int frame)
+        {
+            for (var i = 0; i < characters; i++)
+                seconds[i] = phases[i] + frame / 60.0 * speeds[i];
+        }
+
+        float RunFrames()
+        {
+            float acc = 0;
+            for (var frame = 0; frame < frames; frame++)
+            {
+                Times(frame);
+                if (many)
+                    Check(clip.SampleMany(seconds, reference, output, keys, pending));
+                else
+                    for (var i = 0; i < characters; i++)
+                        Check(clip.Sample(seconds[i], reference, output.AsSpan(i * bones, bones)));
+                acc += output[(frame * 131) % output.Length].Rotation.W;
+            }
+            return acc;
+        }
+    }
+
+    static Pose[] Reference(int bones)
+    {
         var reference = new Pose[bones];
+        reference[0] = Pose.Identity;
+        for (var bone = 1; bone < bones; bone++)
+        {
+            reference[bone] = Pose.Identity;
+            reference[bone].Position = new Float3(bone % 2 == 0 ? -.08f : .08f, .1f, 0f);
+        }
+        return reference;
+    }
+
+    static SharedClip Load(int bones, int animatedEvery, bool packed, double duration, Pose[] reference, out byte[] file, out CompressionReport report)
+    {
+        const int frames = 129;
+        var parents = new int[bones];
         var samples = new Pose[bones * frames];
         var root = new RigidPose[frames];
         Array.Fill(root, RigidPose.Identity);
         parents[0] = -1;
-        reference[0] = Pose.Identity;
         for (var bone = 1; bone < bones; bone++)
-        {
             parents[bone] = (bone - 1) / 2;
-            reference[bone] = Pose.Identity;
-            reference[bone].Position = new Float3(bone % 2 == 0 ? -.08f : .08f, .1f, 0f);
-        }
         for (var frame = 0; frame < frames; frame++)
         {
             reference.CopyTo(samples, frame * bones);
@@ -48,8 +130,17 @@ static class SamplingBenchmarks
         }
         var family = new AssetId(1, 2, 3, 4);
         Check(SharedClipEncoder.Encode(family, parents, reference, samples, frames, duration, false,
-            RootPolicy.None, root, [], [], [], packed, CompressionLimits.Default, out var file, out var report));
+            RootPolicy.None, root, [], [], [], packed, CompressionLimits.Default, out file, out report));
         Check(SharedClipReader.Load(file, family, reference, out var clip));
+        return clip!;
+    }
+
+    static void Measure(string name, int bones, int animatedEvery, bool packed)
+    {
+        const int count = 32768, rounds = 5;
+        const double duration = 2;
+        var reference = Reference(bones);
+        var clip = Load(bones, animatedEvery, packed, duration, reference, out var file, out var report);
         var output = new Pose[bones];
         var times = new double[count];
         for (var i = 0; i < count; i++)
