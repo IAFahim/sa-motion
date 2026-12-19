@@ -35,10 +35,66 @@ namespace SA.Reactions.Tests
             }
         }
 
+        [Test]
+        public void CleanupRetiresDisabledBodiesWithoutClearingActiveColliders()
+        {
+            using var rig = CreateRig(0, float3.zero);
+            var manager = rig.Manager;
+            using var snapshots = Snapshots();
+            Assert.AreEqual(RagdollRefitError.None, RagdollRefit.SyncRig(manager, rig.Root, 0, 7, 7, snapshots));
+
+            manager.AddComponent<Disabled>(rig.Body0);
+            manager.RemoveComponent<PhysicsCollider>(rig.Body0);
+            var cleanup = rig.World.GetExistingSystem<RagdollColliderCleanupSystem>();
+            cleanup.Update(rig.World.Unmanaged);
+
+            Assert.IsFalse(manager.HasComponent<RagdollRefitTag>(rig.Body0));
+            Assert.IsTrue(manager.HasComponent<RagdollRefitTag>(rig.Body1));
+            Assert.IsTrue(manager.GetComponentData<PhysicsCollider>(rig.Body1).Value.IsCreated);
+            cleanup.Update(rig.World.Unmanaged);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DisablingBalanceClearsTheLastTorqueAndReadiness(bool disableEntity)
+        {
+            using var world = new World("SA.BalanceDisable");
+            var manager = world.EntityManager;
+            manager.CreateSingleton(default(PhysicsWorldSingleton));
+            var rig = manager.CreateEntity(typeof(LocalToWorld));
+            manager.SetComponentData(rig, new LocalToWorld { Value = float4x4.identity });
+            manager.AddComponentData(rig, new Ragdoll { Spawned = 1, Mode = RagdollMode.Limp });
+            manager.AddComponentData(rig, new BalanceControl { Enabled = 1 });
+            var body = manager.CreateEntity(typeof(LocalTransform));
+            manager.SetComponentData(body, LocalTransform.FromPosition(float3.zero));
+            var bodies = manager.AddBuffer<RagdollBody>(rig);
+            for (var role = 0; role < SA.Humanoid.Roles.Count; role++)
+                bodies.Add(new RagdollBody { Body = body });
+
+            var system = world.GetOrCreateSystemManaged<BalanceControlSystem>();
+            system.Update();
+
+            manager.SetComponentData(body, new TorqueDrive { MaxTorque = 20f });
+            manager.SetComponentData(rig, new BalanceControl
+            {
+                Enabled = disableEntity ? (byte)1 : (byte)0,
+                Ready = 1,
+                FootContacts = 3
+            });
+            if (disableEntity)
+                manager.AddComponent<Disabled>(rig);
+            system.Update();
+
+            Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(body).MaxTorque);
+            var inactive = manager.GetComponentData<BalanceControl>(rig);
+            Assert.AreEqual(0, inactive.Ready);
+            Assert.AreEqual(0, inactive.FootContacts);
+        }
+
         static Rig CreateRig(byte jointMode, float3 velocity)
         {
             var rig = new Rig { World = new World("SA.RagdollRefit") };
-            rig.World.GetOrCreateSystemManaged<RagdollColliderCleanupSystem>();
+            rig.World.GetOrCreateSystem<RagdollColliderCleanupSystem>();
             var manager = rig.Manager;
             rig.Baked0 = CapsuleCollider.Create(new CapsuleGeometry
             {

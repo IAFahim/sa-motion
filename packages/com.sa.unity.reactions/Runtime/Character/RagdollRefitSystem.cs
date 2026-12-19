@@ -1,3 +1,4 @@
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
@@ -150,39 +151,43 @@ namespace SA.Reactions
 
     [UpdateInGroup(typeof(FixedStepSimulationSystemGroup))]
     [UpdateAfter(typeof(PhysicsSystemGroup))]
-    public partial class RagdollColliderCleanupSystem : SystemBase
+    [BurstCompile]
+    public partial struct RagdollColliderCleanupSystem : ISystem
     {
         EntityQuery retired;
         EntityQuery owned;
 
-        protected override void OnCreate()
+        [BurstCompile]
+        public void OnCreate(ref SystemState state)
         {
-            retired = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[] { ComponentType.ReadOnly<RagdollRefitTag>() },
-                None = new[] { ComponentType.ReadOnly<PhysicsCollider>() },
-                Options = EntityQueryOptions.IncludeDisabledEntities
-            });
-            owned = GetEntityQuery(new EntityQueryDesc
-            {
-                All = new[] { ComponentType.ReadOnly<RagdollRefitTag>() },
-                Options = EntityQueryOptions.IncludeDisabledEntities
-            });
+            retired = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<RagdollRefitTag>().WithNone<PhysicsCollider>()
+                .WithOptions(EntityQueryOptions.IncludeDisabledEntities).Build(ref state);
+            owned = new EntityQueryBuilder(Allocator.Temp)
+                .WithAll<RagdollRefitTag>()
+                .WithOptions(EntityQueryOptions.IncludeDisabledEntities).Build(ref state);
         }
 
-        protected override void OnUpdate()
+        [BurstCompile]
+        public void OnUpdate(ref SystemState state)
         {
             if (retired.IsEmptyIgnoreFilter)
                 return;
-            DisposeColliders(retired);
-            EntityManager.RemoveComponent<RagdollRefitTag>(retired);
+            var manager = state.EntityManager;
+            DisposeColliders(manager, retired);
+            manager.RemoveComponent<RagdollRefitTag>(retired);
         }
 
-        protected override void OnDestroy() => DisposeColliders(owned);
-
-        void DisposeColliders(EntityQuery query)
+        [BurstCompile]
+        public void OnDestroy(ref SystemState state)
         {
-            EntityManager.CompleteAllTrackedJobs();
+            if (!owned.IsEmptyIgnoreFilter)
+                DisposeColliders(state.EntityManager, owned);
+        }
+
+        static void DisposeColliders(EntityManager manager, EntityQuery query)
+        {
+            manager.CompleteAllTrackedJobs();
             using var tags = query.ToComponentDataArray<RagdollRefitTag>(Allocator.Temp);
             foreach (var tag in tags)
             {

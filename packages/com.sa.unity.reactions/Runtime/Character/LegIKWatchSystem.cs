@@ -1,5 +1,4 @@
 #if UNITY_EDITOR
-using System.Collections.Generic;
 using SA.Motion.Legs;
 using SA.Motion.Unity;
 using Unity.Collections;
@@ -12,7 +11,7 @@ using UnityEngine;
 namespace SA.Reactions
 {
     [UpdateInGroup(typeof(PresentationSystemGroup))]
-    public partial class LegIKWatchSystem : SystemBase
+    public partial struct LegIKWatchSystem : ISystem
     {
         public const string ContactsKey = "SA.LegIK.Contacts";
         const float Gap = 0.5f;
@@ -32,10 +31,19 @@ namespace SA.Reactions
             public Told Told;
         }
 
-        readonly Dictionary<Entity, Watch> watches = new Dictionary<Entity, Watch>();
+        NativeHashMap<Entity, Watch> watches;
 
-        protected override void OnUpdate()
+        public void OnCreate(ref SystemState state)
         {
+            watches = new NativeHashMap<Entity, Watch>(16, Allocator.Persistent);
+            state.RequireForUpdate<LegIK>();
+        }
+
+        public void OnDestroy(ref SystemState state) => watches.Dispose();
+
+        public void OnUpdate(ref SystemState state)
+        {
+            var manager = state.EntityManager;
             var now = (float)SystemAPI.Time.ElapsedTime;
             var contacts = EditorPrefs.GetBool(ContactsKey, true);
             foreach (var (ik, feet, entity) in SystemAPI.Query<RefRO<LegIK>, DynamicBuffer<LegIKFoot>>().WithEntityAccess())
@@ -57,15 +65,15 @@ namespace SA.Reactions
                 {
                     watch.Since = now;
                     if (watch.Told != Told.Working)
-                        Debug.Log("SA Leg IK on '" + Name(entity) + "': feet are planted. Green crosses in the Scene view mark each planted foot (Tools > SA > Show Leg IK Contacts turns them off).");
+                        Debug.Log("SA Leg IK on '" + Name(manager, entity) + "': feet are planted. Green crosses in the Scene view mark each planted foot (Tools > SA > Show Leg IK Contacts turns them off).");
                     watch.Told = Told.Working;
                 }
                 else if (watch.Told == Told.Nothing)
                 {
-                    var cause = LegIKAdvice.Diagnose(ik.ValueRO.Weight, ClipWeight(entity), Reach(feet), LegLength(entity, ik.ValueRO), false, now - watch.Since);
+                    var cause = LegIKAdvice.Diagnose(ik.ValueRO.Weight, ClipWeight(manager, entity), Reach(manager, feet), LegLength(manager, entity, ik.ValueRO), false, now - watch.Since);
                     if (cause != LegIKCause.Working)
                     {
-                        Debug.LogWarning("SA Leg IK on '" + Name(entity) + "': " + LegIKAdvice.Message(cause));
+                        Debug.LogWarning("SA Leg IK on '" + Name(manager, entity) + "': " + LegIKAdvice.Message(cause));
                         watch.Told = Told.Warned;
                     }
                 }
@@ -73,33 +81,33 @@ namespace SA.Reactions
             }
         }
 
-        float ClipWeight(Entity entity)
+        static float ClipWeight(EntityManager manager, Entity entity)
         {
-            if (!EntityManager.HasBuffer<ClipAsset>(entity) || !EntityManager.HasBuffer<ClipState>(entity))
+            if (!manager.HasBuffer<ClipAsset>(entity) || !manager.HasBuffer<ClipState>(entity))
                 return 1f;
             return LegIKSystem.ClipWeight(
-                EntityManager.GetBuffer<ClipAsset>(entity, true).AsNativeArray().AsReadOnlySpan(),
-                EntityManager.GetBuffer<ClipState>(entity, true).AsNativeArray().AsReadOnlySpan());
+                manager.GetBuffer<ClipAsset>(entity, true).AsNativeArray().AsReadOnlySpan(),
+                manager.GetBuffer<ClipState>(entity, true).AsNativeArray().AsReadOnlySpan());
         }
 
-        float Reach(DynamicBuffer<LegIKFoot> feet)
+        static float Reach(EntityManager manager, DynamicBuffer<LegIKFoot> feet)
         {
             var reach = 0f;
             for (var i = 0; i < feet.Length; i++)
             {
-                var scale = math.length(EntityManager.GetComponentData<LocalToWorld>(feet[i].Foot).Value.c0.xyz);
+                var scale = math.length(manager.GetComponentData<LocalToWorld>(feet[i].Foot).Value.c0.xyz);
                 var shape = math.max(math.length(Conversions.ToUnity(feet[i].Shape.Heel)), math.length(Conversions.ToUnity(feet[i].Shape.Ball)));
                 reach = math.max(reach, scale * shape);
             }
             return reach;
         }
 
-        float LegLength(Entity entity, in LegIK ik) =>
-            ik.BodyScale * LegParams.ReferenceLegLength * math.length(EntityManager.GetComponentData<LocalToWorld>(entity).Value.c1.xyz);
+        static float LegLength(EntityManager manager, Entity entity, in LegIK ik) =>
+            ik.BodyScale * LegParams.ReferenceLegLength * math.length(manager.GetComponentData<LocalToWorld>(entity).Value.c1.xyz);
 
-        string Name(Entity entity)
+        static string Name(EntityManager manager, Entity entity)
         {
-            var name = EntityManager.GetName(entity);
+            var name = manager.GetName(entity);
             return string.IsNullOrEmpty(name) ? "a character" : name;
         }
 
