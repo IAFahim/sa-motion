@@ -1,4 +1,3 @@
-using System.Linq;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Core;
@@ -16,9 +15,7 @@ namespace SA.Reactions.Tests
         static World Create(float3 gravity)
         {
             var world = new World("SA.Reactions.Track");
-            var systems = DefaultWorldInitialization.GetAllSystems(WorldSystemFilterFlags.All)
-                .Where(type => type.Assembly.GetName().Name == "Unity.Physics" || type == typeof(PoseDriveSystem) || type == typeof(PoseTrackSystem)).ToList();
-            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, systems);
+            ReactionTestSystems.AddPhysics(world, typeof(PoseDriveSystem), typeof(PoseTrackSystem));
             var step = PhysicsStep.Default;
             step.Gravity = gravity;
             world.EntityManager.CreateSingleton(step);
