@@ -15,6 +15,7 @@ namespace SA.Reactions
             var manager = state.EntityManager;
             var dt = SystemAPI.Time.DeltaTime;
             using var rigs = new NativeList<Entity>(Allocator.Temp);
+            using var recovering = new NativeList<Entity>(Allocator.Temp);
             foreach (var (ragdoll, entity) in SystemAPI.Query<RefRW<Ragdoll>>().WithEntityAccess())
             {
                 var active = ragdoll.ValueRO.Spawned == 1;
@@ -29,9 +30,51 @@ namespace SA.Reactions
                     manager.SetComponentEnabled<ExternalPoseControl>(entity, active && !blending);
                 if (active && !blending)
                     rigs.Add(entity);
+                if (active && blending)
+                    recovering.Add(entity);
             }
             foreach (var rig in rigs)
                 WriteBack(manager, rig, dt);
+            foreach (var rig in recovering)
+                KeepAboveGround(manager, rig);
+        }
+
+        static void KeepAboveGround(EntityManager manager, Entity rig)
+        {
+            var skeleton = manager.GetComponentData<Rig>(rig).Value;
+            if (!skeleton.IsCreated)
+                return;
+            var bones = manager.GetBuffer<BoneEntity>(rig).ToNativeArray(Allocator.Temp);
+            ref var blob = ref skeleton.Value;
+            var count = math.min(bones.Length, blob.Bones.Length);
+            if (count == 0)
+                return;
+            var origin = manager.GetComponentData<LocalToWorld>(rig);
+            var originRotation = math.normalize(origin.Rotation);
+            var up = math.rotate(originRotation, new float3(0f, 1f, 0f));
+            var worldPosition = new NativeArray<float3>(count, Allocator.Temp);
+            var worldRotation = new NativeArray<quaternion>(count, Allocator.Temp);
+            var lowest = float.MaxValue;
+            for (var b = 0; b < count; b++)
+            {
+                var parent = blob.Bones[b].Parent;
+                var parentPosition = parent < 0 ? origin.Position : worldPosition[parent];
+                var parentRotation = parent < 0 ? originRotation : worldRotation[parent];
+                var local = manager.GetComponentData<LocalTransform>(bones[b].Value);
+                worldPosition[b] = parentPosition + math.rotate(parentRotation, local.Position);
+                worldRotation[b] = math.mul(parentRotation, local.Rotation);
+                if (parent >= 0)
+                    lowest = math.min(lowest, math.dot(worldPosition[b] - origin.Position, up));
+            }
+            if (lowest >= 0f)
+                return;
+            for (var b = 0; b < count; b++)
+                if (blob.Bones[b].Parent < 0)
+                {
+                    var local = manager.GetComponentData<LocalTransform>(bones[b].Value);
+                    local.Position += new float3(0f, -lowest, 0f);
+                    manager.SetComponentData(bones[b].Value, local);
+                }
         }
 
         static float RecoveryLeft(EntityManager manager, Entity rig, float pending)

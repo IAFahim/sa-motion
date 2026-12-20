@@ -40,6 +40,15 @@ namespace SA.Reactions
 
     public static class RagdollRefit
     {
+        public static PhysicsJoint AttachedRagdollJoint(BodyFrame inParent, BodyFrame inChild, float coneAngle, Math.FloatRange planeRange, Math.FloatRange twistRange)
+        {
+            PhysicsJoint.CreateRagdoll(inParent, inChild, coneAngle, planeRange, twistRange, out var coneAndTwist, out _);
+            var constraints = coneAndTwist.GetConstraints();
+            constraints.Add(Constraint.BallAndSocket());
+            coneAndTwist.SetConstraints(constraints);
+            return coneAndTwist;
+        }
+
         public const float MinBoneScale = 0.98f;
         public const float MaxBoneScale = 1.02f;
         public const float MaxInverseInertia = 80f;
@@ -354,15 +363,12 @@ namespace SA.Reactions
                 var childTransform = manager.GetComponentData<LocalTransform>(bodies[i].Body);
                 var inverseParent = math.inverse(parentTransform.Rotation);
                 var frameInParent = math.mul(inverseParent, math.mul(childTransform.Rotation, specs[i].JointFrameInChild));
-                PhysicsJoint.CreateRagdoll(
+                fresh[i] = AttachedRagdollJoint(
                     new BodyFrame(new RigidTransform(frameInParent, snapshots[i].AnchorInParent)),
                     new BodyFrame(new RigidTransform(specs[i].JointFrameInChild, float3.zero)),
                     specs[i].ConeAngle,
                     new Math.FloatRange(specs[i].PlaneRange.x, specs[i].PlaneRange.y),
-                    new Math.FloatRange(specs[i].TwistRange.x, specs[i].TwistRange.y),
-                    out var joint,
-                    out _);
-                fresh[i] = joint;
+                    new Math.FloatRange(specs[i].TwistRange.x, specs[i].TwistRange.y));
             }
         }
 

@@ -150,6 +150,51 @@ namespace SA.Reactions.Tests
             return ((SphereCollider*)shape.GetUnsafePtr())->Geometry;
         }
 
+        static bool HoldsTheChildOnItsAnchor(PhysicsJoint joint)
+        {
+            var constraints = joint.GetConstraints();
+            for (var i = 0; i < constraints.Length; i++)
+                if (constraints[i].Type == ConstraintType.Linear && constraints[i].Max <= 0f && math.all(constraints[i].ConstrainedAxes))
+                    return true;
+            return false;
+        }
+
+        static bool LimitsTwistAndCone(PhysicsJoint joint)
+        {
+            var constraints = joint.GetConstraints();
+            var angular = 0;
+            for (var i = 0; i < constraints.Length; i++)
+                if (constraints[i].Type == ConstraintType.Angular)
+                    angular++;
+            return angular == 2;
+        }
+
+        [Test]
+        public void ARagdollJointKeepsTheLimbOnItsAnchorAndItsAngleLimits()
+        {
+            var joint = RagdollRefit.AttachedRagdollJoint(
+                new BodyFrame(new RigidTransform(quaternion.identity, new float3(0f, -0.4f, 0f))),
+                new BodyFrame(new RigidTransform(quaternion.identity, float3.zero)),
+                0.5f,
+                new Math.FloatRange(-0.5f, 0.5f),
+                new Math.FloatRange(-0.4f, 0.4f));
+            Assert.IsTrue(HoldsTheChildOnItsAnchor(joint), "without a ball and socket the limb hangs from angle limits only and drifts off the body");
+            Assert.IsTrue(LimitsTwistAndCone(joint));
+            Assert.AreEqual(-0.4f, joint.BodyAFromJoint.Position.y, 1e-6f);
+        }
+
+        [Test]
+        public void ARefittedRagdollJointStillKeepsTheLimbOnItsAnchor()
+        {
+            using var rig = CreateRig(0, float3.zero);
+            var manager = rig.Manager;
+            using var snapshots = Snapshots();
+            Assert.AreEqual(RagdollRefitError.None, RagdollRefit.SyncRig(manager, rig.Root, 0, 7, 7, snapshots));
+            var joint = manager.GetComponentData<PhysicsJoint>(rig.Joint);
+            Assert.IsTrue(HoldsTheChildOnItsAnchor(joint));
+            Assert.IsTrue(LimitsTwistAndCone(joint));
+        }
+
         [Test]
         public unsafe void CommittedSnapshotOverwritesColliderMassAndJointAnchor()
         {
