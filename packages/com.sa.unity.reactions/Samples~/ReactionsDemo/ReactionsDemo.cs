@@ -12,13 +12,15 @@ using Unity.Transforms;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using BoxCollider = Unity.Physics.BoxCollider;
-using Collider = Unity.Physics.Collider;
 
 public class ReactionsDemo : MonoBehaviour
 {
     public float CycleSeconds = 28f;
     public bool Scripted = true;
+    [Tooltip("Collect diagnostics in Play mode and write them to Temp/sa on exit.")]
     public bool WriteTelemetry = true;
+    [Tooltip("Also record telemetry in players. Writes to the application data directory on scene exit.")]
+    public bool RecordInPlayer;
     public bool HighRatePhysics;
     public string IdleName = "Idle";
     public string[] LocomotionNames = { "Kyle_Walk", "Kyle_Run", "Kyle_Sprint" };
@@ -31,7 +33,21 @@ public class ReactionsDemo : MonoBehaviour
     [Tooltip("The visible floor. The physics ground is built from its position, tilt and size, so characters stand on what you see. Found by the name Floor when empty.")]
     public Transform Floor;
 
-    BlobAssetReference<Collider> ground;
+    World owner;
+    Entity floor;
+    Entity stepEntity;
+    bool createdStep;
+    PhysicsStep previousStep;
+    int previousRate;
+    int previousSync;
+    float previousTime;
+    bool changedTime;
+    readonly List<SystemHandle> disabled = new List<SystemHandle>();
+    GUIStyle button;
+    GUIStyle caption;
+    GUIStyle hint;
+    GUIStyle shadow;
+    bool ready;
     float3 groundPoint;
     float3 groundUp;
     readonly HashSet<Entity> placed = new HashSet<Entity>();
@@ -48,27 +64,44 @@ public class ReactionsDemo : MonoBehaviour
 
     void Start()
     {
+        owner = World.DefaultGameObjectInjectionWorld;
+        previousRate = Application.targetFrameRate;
+        previousSync = QualitySettings.vSyncCount;
         Application.targetFrameRate = 60;
         QualitySettings.vSyncCount = 0;
-        manager = World.DefaultGameObjectInjectionWorld.EntityManager;
-        DisableSystems(World.DefaultGameObjectInjectionWorld);
-        if (HighRatePhysics)
-            World.DefaultGameObjectInjectionWorld.GetExistingSystemManaged<FixedStepSimulationSystemGroup>().Timestep = 1f / 480f;
+        manager = owner.EntityManager;
+        DisableSystems(owner);
+        var group = owner.GetExistingSystemManaged<FixedStepSimulationSystemGroup>();
+        previousTime = group.Timestep;
+        changedTime = HighRatePhysics;
+        if (changedTime)
+            group.Timestep = 1f / 480f;
         var step = PhysicsStep.Default;
         step.SubstepCount = HighRatePhysics ? 1 : 4;
         step.SolverIterationCount = HighRatePhysics ? 8 : 16;
-        manager.CreateSingleton(step);
+        using var settings = manager.CreateEntityQuery(ComponentType.ReadWrite<PhysicsStep>());
+        createdStep = settings.IsEmpty;
+        if (createdStep)
+            stepEntity = manager.CreateSingleton(step);
+        else
+        {
+            stepEntity = settings.GetSingletonEntity();
+            previousStep = manager.GetComponentData<PhysicsStep>(stepEntity);
+            manager.SetComponentData(stepEntity, step);
+        }
         var visual = Floor != null ? Floor : GameObject.Find("Floor")?.transform;
         var size = visual != null ? new float3(10f * math.abs(visual.lossyScale.x), 1f, 10f * math.abs(visual.lossyScale.z)) : new float3(60f, 1f, 60f);
         groundPoint = visual != null ? (float3)visual.position : float3.zero;
         groundUp = visual != null ? math.normalizesafe((float3)(visual.rotation * Vector3.up), new float3(0f, 1f, 0f)) : new float3(0f, 1f, 0f);
-        ground = BoxCollider.Create(new BoxGeometry { Center = new float3(0f, -0.5f, 0f), Orientation = quaternion.identity, Size = size, BevelRadius = 0f }, CollisionFilter.Default, new Unity.Physics.Material { Friction = 0.9f, Restitution = 0f, CollisionResponse = CollisionResponsePolicy.Collide });
-        var floor = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsWorldIndex));
+        var ground = BoxCollider.Create(new BoxGeometry { Center = new float3(0f, -0.5f, 0f), Orientation = quaternion.identity, Size = size, BevelRadius = 0f }, CollisionFilter.Default, new Unity.Physics.Material { Friction = 0.9f, Restitution = 0f, CollisionResponse = CollisionResponsePolicy.Collide });
+        floor = manager.CreateEntity(typeof(LocalTransform), typeof(PhysicsCollider), typeof(PhysicsWorldIndex));
         manager.SetComponentData(floor, LocalTransform.FromPositionRotation(groundPoint, visual != null ? (quaternion)visual.rotation : quaternion.identity));
         manager.SetComponentData(floor, new PhysicsCollider { Value = ground });
+        manager.AddComponentData(floor, new RagdollRefitTag { Owned = ground });
         ragdolls = manager.CreateEntityQuery(typeof(Ragdoll));
         inertials = manager.CreateEntityQuery(ComponentType.ReadWrite<TransitionIntent>(), ComponentType.ReadOnly<Rig>(), ComponentType.Exclude<Ragdoll>());
-        telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
+        if (WriteTelemetry && (Application.isEditor || RecordInPlayer))
+            telemetry = new StringBuilder("time,mode,strength,pelvis_y,head_y,head_x,head_z,event,decision,feet,margin,distL,distR,jump,blend\n");
     }
 
     static void StopPlaying()
@@ -87,19 +120,43 @@ public class ReactionsDemo : MonoBehaviour
                 if (type == null)
                     continue;
                 var handle = world.Unmanaged.GetExistingUnmanagedSystem(type);
-                if (handle != SystemHandle.Null)
-                    world.Unmanaged.ResolveSystemStateRef(handle).Enabled = false;
+                if (handle == SystemHandle.Null || !world.Unmanaged.ResolveSystemStateRef(handle).Enabled)
+                    continue;
+                disabled.Add(handle);
+                world.Unmanaged.ResolveSystemStateRef(handle).Enabled = false;
             }
     }
 
     void OnDestroy()
     {
-        if (ground.IsCreated)
-            ground.Dispose();
-        if (WriteTelemetry && telemetry != null)
+        if (owner == null)
+            return;
+        Application.targetFrameRate = previousRate;
+        QualitySettings.vSyncCount = previousSync;
+        if (owner.IsCreated)
         {
-            Directory.CreateDirectory("Temp/sa");
-            File.WriteAllText("Temp/sa/demo_telemetry.csv", telemetry.ToString());
+            if (manager.Exists(floor))
+                manager.DestroyEntity(floor);
+            if (manager.Exists(stepEntity))
+            {
+                if (createdStep)
+                    manager.DestroyEntity(stepEntity);
+                else
+                    manager.SetComponentData(stepEntity, previousStep);
+            }
+            if (changedTime)
+                owner.GetExistingSystemManaged<FixedStepSimulationSystemGroup>().Timestep = previousTime;
+            foreach (var handle in disabled)
+                if (owner.Unmanaged.IsSystemValid(handle))
+                    owner.Unmanaged.ResolveSystemStateRef(handle).Enabled = true;
+            ragdolls.Dispose();
+            inertials.Dispose();
+        }
+        if (telemetry != null)
+        {
+            var folder = Application.isEditor ? "Temp/sa" : Path.Combine(Application.persistentDataPath, "sa");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "demo_telemetry.csv"), telemetry.ToString());
         }
     }
 
@@ -110,15 +167,17 @@ public class ReactionsDemo : MonoBehaviour
         clock += Time.deltaTime;
         if (StopAfterSeconds > 0f && clock >= StopAfterSeconds)
             StopPlaying();
-        var cycle = clock % CycleSeconds;
+        var cycle = clock % math.max(0.1f, CycleSeconds);
         PlaceOnGround();
         DriveInertial(cycle);
         DriveRagdoll(cycle);
-        if (Scripted)
-            ScriptedHits(cycle);
+        ScriptedHits(cycle);
         ManualHits();
-        TrackJump();
-        Sample();
+        if (telemetry != null)
+        {
+            TrackJump();
+            Sample();
+        }
     }
 
     void PlaceOnGround()
@@ -161,9 +220,11 @@ public class ReactionsDemo : MonoBehaviour
 
     void DriveRagdoll(float cycle)
     {
+        ready = false;
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
         foreach (var rig in rigs)
         {
+            ready |= manager.GetComponentData<Ragdoll>(rig).Spawned == 1;
             var clips = manager.GetBuffer<ClipAsset>(rig, true);
             var masks = manager.GetBuffer<MaskAsset>(rig, true);
             var states = manager.GetBuffer<ClipState>(rig);
@@ -180,24 +241,25 @@ public class ReactionsDemo : MonoBehaviour
 
     void ScriptedHits(float cycle)
     {
-        var index = (int)(clock / CycleSeconds);
+        var index = (int)(clock / math.max(0.1f, CycleSeconds));
         if (index != cycleIndex)
         {
             cycleIndex = index;
             System.Array.Clear(done, 0, done.Length);
         }
-        Fire(cycle, 0, 5f, Role.Torso, new float3(-1f, 0.1f, 0f), 150f, "light shove from the right");
-        Fire(cycle, 1, 9f, Role.Torso, new float3(0f, 0.1f, -1f), 240f, "shove from the front");
-        Fire(cycle, 2, 12f, Role.Head, new float3(1f, 0.2f, 0.3f), 160f, "hit to the head");
-        Fire(cycle, 3, 20f, Role.Torso, new float3(-0.3f, 0.25f, -1f), 330f, "knockdown");
+        Fire(cycle, 0, 5f);
+        Fire(cycle, 1, 9f);
+        Fire(cycle, 2, 12f);
+        Fire(cycle, 3, 20f);
     }
 
-    void Fire(float cycle, int id, float at, Role role, float3 direction, float impulse, string label)
+    void Fire(float cycle, int id, float at)
     {
         if (cycle < at || done[id])
             return;
         done[id] = true;
-        Hit(role, direction, impulse, label);
+        if (Scripted)
+            ApplyHit(id);
     }
 
     void ManualHits()
@@ -205,10 +267,23 @@ public class ReactionsDemo : MonoBehaviour
         var keyboard = Keyboard.current;
         if (keyboard == null)
             return;
-        if (keyboard.digit1Key.wasPressedThisFrame) Hit(Role.Torso, new float3(-1f, 0.1f, 0f), 150f, "light shove");
-        if (keyboard.digit2Key.wasPressedThisFrame) Hit(Role.Torso, new float3(0f, 0.1f, -1f), 240f, "shove from the front");
-        if (keyboard.digit3Key.wasPressedThisFrame) Hit(Role.Head, new float3(1f, 0.2f, 0.3f), 160f, "hit to the head");
-        if (keyboard.digit4Key.wasPressedThisFrame) Hit(Role.Torso, new float3(-0.3f, 0.25f, -1f), 330f, "knockdown");
+        if (keyboard.digit1Key.wasPressedThisFrame) ApplyHit(0);
+        if (keyboard.digit2Key.wasPressedThisFrame) ApplyHit(1);
+        if (keyboard.digit3Key.wasPressedThisFrame) ApplyHit(2);
+        if (keyboard.digit4Key.wasPressedThisFrame) ApplyHit(3);
+    }
+
+    void ApplyHit(int id)
+    {
+        if (!ready)
+            return;
+        switch (id)
+        {
+            case 0: Hit(Role.Torso, new float3(-1f, 0.1f, 0f), 150f, "light shove from the right"); break;
+            case 1: Hit(Role.Torso, new float3(0f, 0.1f, -1f), 240f, "shove from the front"); break;
+            case 2: Hit(Role.Head, new float3(1f, 0.2f, 0.3f), 160f, "hit to the head"); break;
+            case 3: Hit(Role.Torso, new float3(-0.3f, 0.25f, -1f), 330f, "knockdown"); break;
+        }
     }
 
     public void Hit(Role role, float3 direction, float impulse, string label)
@@ -250,7 +325,7 @@ public class ReactionsDemo : MonoBehaviour
 
     void Sample()
     {
-        if (!WriteTelemetry || clock < nextSample)
+        if (clock < nextSample)
             return;
         nextSample = clock + 0.1f;
         using var rigs = ragdolls.ToEntityArray(Allocator.Temp);
@@ -267,23 +342,51 @@ public class ReactionsDemo : MonoBehaviour
         }
     }
 
-    static void Label(Rect rect, string text, GUIStyle style)
+    void Label(Rect rect, string text, GUIStyle style)
     {
-        var shadow = new GUIStyle(style);
-        shadow.normal.textColor = new Color(0f, 0f, 0f, 0.85f);
+        shadow.fontSize = style.fontSize;
+        shadow.fontStyle = style.fontStyle;
         GUI.Label(new Rect(rect.x + 1.5f, rect.y + 1.5f, rect.width, rect.height), text, shadow);
         GUI.Label(rect, text, style);
     }
 
     void OnGUI()
     {
-        var style = new GUIStyle(GUI.skin.label) { fontSize = 18, fontStyle = FontStyle.Bold };
-        Label(new Rect(20, 14, 900, 30), "SA: inertialized transitions (left)  |  automatic active ragdoll (right)", style);
-        var small = new GUIStyle(GUI.skin.label) { fontSize = 14 };
-        Label(new Rect(20, 44, 900, 24), "keys 1 shove   2 front shove   3 head hit   4 knockdown", small);
+        if (button == null)
+        {
+            button = new GUIStyle(GUI.skin.button) { fontStyle = FontStyle.Bold };
+            caption = new GUIStyle(GUI.skin.label) { fontStyle = FontStyle.Bold };
+            hint = new GUIStyle(GUI.skin.label);
+            shadow = new GUIStyle(GUI.skin.label);
+            shadow.normal.textColor = new Color(0f, 0f, 0f, .85f);
+        }
+        var safe = Screen.safeArea;
+        var scale = Mathf.Min(safe.width, safe.height) / 720f;
+        var left = safe.xMin + 20 * scale;
+        var top = Screen.height - safe.yMax + 16 * scale;
+        var width = safe.width - 40 * scale;
+        caption.fontSize = Mathf.RoundToInt(24 * scale);
+        button.fontSize = Mathf.RoundToInt(21 * scale);
+        hint.fontSize = Mathf.RoundToInt(20 * scale);
+        Label(new Rect(left, top, width, 40 * scale), "Inertial blends   /   Active ragdoll", caption);
+        var info = !ready ? "Waiting for the ragdoll" : clock - lastHit < 2f ? lastHitLabel
+            : Scripted ? "Automatic hits on. Tap a hit or use keys 1–4." : "Tap a hit or use keys 1–4.";
+        Label(new Rect(left, top + 39 * scale, width, 36 * scale), info, hint);
         if (StopAfterSeconds > 0f)
-            Label(new Rect(20, 100, 1100, 24), "Play mode will stop by itself at " + StopAfterSeconds.ToString("F0") + " s. Set Stop After Seconds on Reactions Demo to 0 to turn this off.", small);
-        if (clock - lastHit < 2f)
-            Label(new Rect(20, 70, 900, 28), "hit: " + lastHitLabel, style);
+            Label(new Rect(left, top + 75 * scale, width, 36 * scale), $"Playback will stop after {StopAfterSeconds:F0} s.", hint);
+        var row = Mathf.Min(width, 910 * scale);
+        var rect = new Rect(safe.center.x - row * .5f, Screen.height - safe.yMin - 98 * scale, row / 5f - 5 * scale, 65 * scale);
+        var enabled = GUI.enabled;
+        GUI.enabled = enabled && ready;
+        if (GUI.Button(rect, "Shove", button)) ApplyHit(0);
+        rect.x += row / 5f;
+        if (GUI.Button(rect, "Front", button)) ApplyHit(1);
+        rect.x += row / 5f;
+        if (GUI.Button(rect, "Head", button)) ApplyHit(2);
+        rect.x += row / 5f;
+        if (GUI.Button(rect, "Knockdown", button)) ApplyHit(3);
+        rect.x += row / 5f;
+        GUI.enabled = enabled;
+        if (GUI.Button(rect, Scripted ? "Auto on" : "Auto off", button)) Scripted = !Scripted;
     }
 }
