@@ -199,6 +199,8 @@ namespace SA.Layers
             var frameCount = math.max(1, (int)math.floor(duration * hz + 1e-4f));
             var lastClipFrame = math.max(0, clip.FrameCount - 1);
             var loop = spec.Looping != 0;
+            if (!loop && (frameCount - 1) * dt < duration - 1e-4f)
+                frameCount++;
 
             var rootStart = bones.RootBone >= 0
                 ? MotionPoseSampler.SampleClipObjectPose(ref rig, ref clip, bones.RootBone, 0f, sampleMirror)

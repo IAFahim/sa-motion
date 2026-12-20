@@ -225,7 +225,7 @@ namespace SA.Animation
             }
 
             Span<float> meanOut = stackalloc float[MotionFeature32.Dimensions];
-            Span<float> invStdOut = stackalloc float[MotionFeature32.Dimensions];
+            Span<double> channelStd = stackalloc double[MotionFeature32.Dimensions];
             var invN = 1.0 / usable;
             for (var d = 0; d < MotionFeature32.Dimensions; d++)
             {
@@ -233,9 +233,25 @@ namespace SA.Animation
                 var variance = sumSq[d] * invN - m * m;
                 if (variance < 0.0)
                     variance = 0.0;
-                var std = Math.Sqrt(variance);
+                channelStd[d] = Math.Sqrt(variance);
                 meanOut[d] = (float)m;
-                invStdOut[d] = std > 1e-3 ? (float)(1.0 / std) : 1f;
+            }
+
+            Span<float> invStdOut = stackalloc float[MotionFeature32.Dimensions];
+            for (var d = 0; d < MotionFeature32.Dimensions; d++)
+            {
+                var group = WeightGroupOfChannel(d);
+                var groupStdSum = 0.0;
+                var groupChannels = 0;
+                for (var other = 0; other < MotionFeature32.Dimensions; other++)
+                {
+                    if (WeightGroupOfChannel(other) != group)
+                        continue;
+                    groupStdSum += channelStd[other];
+                    groupChannels++;
+                }
+                var groupStd = groupStdSum / groupChannels;
+                invStdOut[d] = groupStd > 1e-3 ? (float)(1.0 / groupStd) : 1f;
             }
 
             WriteChannels(meanOut, out mean);
@@ -859,6 +875,23 @@ namespace SA.Animation
         static Float2 Max2(Float2 a, Float2 b) => new Float2(Scalar.Max(a.X, b.X), Scalar.Max(a.Y, b.Y));
         static Float3 Min3(Float3 a, Float3 b) => new Float3(Scalar.Min(a.X, b.X), Scalar.Min(a.Y, b.Y), Scalar.Min(a.Z, b.Z));
         static Float3 Max3(Float3 a, Float3 b) => new Float3(Scalar.Max(a.X, b.X), Scalar.Max(a.Y, b.Y), Scalar.Max(a.Z, b.Z));
+
+        static int WeightGroupOfChannel(int channel)
+        {
+            if (channel < 6)
+                return 0;
+            if (channel < 12)
+                return 1;
+            if (channel < 14)
+                return 2;
+            if (channel < 17 || (channel >= 20 && channel < 23))
+                return 3;
+            if (channel < 26)
+                return 4;
+            if (channel < 29)
+                return 5;
+            return 6;
+        }
 
         static void ReadChannels(in MotionFeature32 f, Span<float> dst)
         {
