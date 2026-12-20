@@ -1,8 +1,6 @@
-using System;
 using System.Collections.Generic;
 using SA.Balance;
 using SA.Humanoid;
-using Unity.Collections;
 using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
@@ -10,7 +8,6 @@ using Unity.Physics.Systems;
 using Unity.Transforms;
 using Float3 = SA.Motion.Numerics.Float3;
 using MotionQuaternion = SA.Motion.Numerics.Quaternion;
-using PhysicsMaterialPlaceholder = Unity.Physics.Material;
 
 namespace SA.Reactions
 {
@@ -26,6 +23,7 @@ namespace SA.Reactions
         {
             public BalanceParams Parameters = TunedParams.Tuned;
             public BalanceState State;
+            public readonly RagdollBody[] BodyLinks = new RagdollBody[Roles.Count];
             public readonly quaternion[] CanonicalOffset = new quaternion[Roles.Count];
             public readonly BodyState[] Bodies = new BodyState[Roles.Count];
             public readonly FootContact[] Feet = new FootContact[2];
@@ -36,14 +34,18 @@ namespace SA.Reactions
             public int Grounded;
         }
 
-        static readonly float[] LastDistance = new float[2];
-
         readonly Dictionary<Entity, Runner> runners = new Dictionary<Entity, Runner>();
+        readonly List<Entity> active = new List<Entity>();
+        readonly List<Entity> retired = new List<Entity>();
 
         protected override void OnCreate()
         {
             RequireForUpdate<PhysicsWorldSingleton>();
         }
+
+        protected override void OnStopRunning() => ReleaseRunners();
+
+        protected override void OnDestroy() => ReleaseRunners();
 
         static MotionQuaternion Bind(int role) =>
             role == (int)Role.FootLeft || role == (int)Role.FootRight ? MotionQuaternion.AxisAngle(new Float3(1f, 0f, 0f), SA.Motion.Numerics.Scalar.Pi * 0.5f) : MotionQuaternion.Identity;
@@ -53,46 +55,108 @@ namespace SA.Reactions
             var manager = EntityManager;
             var dt = SystemAPI.Time.DeltaTime;
             var world = SystemAPI.GetSingleton<PhysicsWorldSingleton>().PhysicsWorld;
-            using var rigs = new NativeList<Entity>(Allocator.Temp);
+            RetireRunners(manager);
+            active.Clear();
             foreach (var (ragdoll, control, entity) in SystemAPI.Query<RefRO<Ragdoll>, RefRO<BalanceControl>>()
-                .WithEntityAccess().WithOptions(EntityQueryOptions.IncludeDisabledEntities))
+                .WithAll<RagdollBody>().WithEntityAccess())
             {
-                if (ragdoll.ValueRO.Spawned == 1 && control.ValueRO.Enabled != 0 && !manager.HasComponent<Disabled>(entity))
-                {
-                    rigs.Add(entity);
-                    continue;
-                }
-                if (!runners.Remove(entity))
-                    continue;
-
-                if (manager.HasBuffer<RagdollBody>(entity))
-                    Release(manager, manager.GetBuffer<RagdollBody>(entity, true).AsNativeArray());
-                var inactive = control.ValueRO;
-                inactive.Ready = 0;
-                inactive.FootContacts = 0;
-                manager.SetComponentData(entity, inactive);
+                if (ragdoll.ValueRO.Spawned == 1 && control.ValueRO.Enabled != 0)
+                    active.Add(entity);
             }
-            foreach (var rig in rigs)
+            foreach (var rig in active)
                 Control(manager, world, rig, dt);
+        }
+
+        void RetireRunners(EntityManager manager)
+        {
+            retired.Clear();
+            foreach (var entry in runners)
+            {
+                if (IsCurrentRunner(manager, entry.Key, entry.Value))
+                    continue;
+                ReleaseRunner(manager, entry.Key, entry.Value);
+                retired.Add(entry.Key);
+            }
+            foreach (var rig in retired)
+                runners.Remove(rig);
+        }
+
+        void ReleaseRunners()
+        {
+            foreach (var entry in runners)
+                ReleaseRunner(EntityManager, entry.Key, entry.Value);
+            runners.Clear();
+        }
+
+        static bool IsCurrentRunner(EntityManager manager, Entity rig, Runner runner)
+        {
+            if (!manager.HasComponent<Ragdoll>(rig) || !manager.HasComponent<BalanceControl>(rig)
+                || !manager.HasBuffer<RagdollBody>(rig) || manager.HasComponent<Disabled>(rig))
+                return false;
+            var ragdoll = manager.GetComponentData<Ragdoll>(rig);
+            return ragdoll.Spawned == 1 && manager.GetComponentData<BalanceControl>(rig).Enabled != 0
+                && ValidBodies(manager, manager.GetBuffer<RagdollBody>(rig, true), ragdoll.Mode, runner);
+        }
+
+        static bool ValidBodies(EntityManager manager, DynamicBuffer<RagdollBody> bodies, RagdollMode mode, Runner runner)
+        {
+            if (bodies.Length != Roles.Count)
+                return false;
+            for (var role = 0; role < Roles.Count; role++)
+            {
+                var link = bodies[role];
+                if (link.ParentRole >= Roles.Count || !manager.HasComponent<LocalTransform>(link.Body))
+                    return false;
+                if (mode == RagdollMode.Tracking &&
+                    (!manager.HasComponent<PhysicsVelocity>(link.Body) || !manager.HasComponent<PhysicsMass>(link.Body)))
+                    return false;
+                if (runner != null)
+                {
+                    var previous = runner.BodyLinks[role];
+                    if (previous.Body != link.Body || previous.BoneIndex != link.BoneIndex || previous.ParentRole != link.ParentRole
+                        || !manager.HasComponent<TorqueDrive>(link.Body))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        static void ReleaseRunner(EntityManager manager, Entity rig, Runner runner)
+        {
+            Release(manager, runner.BodyLinks);
+            if (!manager.HasComponent<BalanceControl>(rig))
+                return;
+            var control = manager.GetComponentData<BalanceControl>(rig);
+            if (control.Ready == 0 && control.FootContacts == 0)
+                return;
+            control.Ready = 0;
+            control.FootContacts = 0;
+            manager.SetComponentData(rig, control);
         }
 
         void Control(EntityManager manager, PhysicsWorld world, Entity rig, float dt)
         {
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
-            using var bodies = manager.GetBuffer<RagdollBody>(rig, true).ToNativeArray(Allocator.Temp);
             if (!runners.TryGetValue(rig, out var runner))
             {
+                var bodyBuffer = manager.GetBuffer<RagdollBody>(rig, true);
+                if (!ValidBodies(manager, bodyBuffer, ragdoll.Mode, null))
+                    return;
                 runner = new Runner();
                 for (var role = 0; role < Roles.Count; role++)
+                    runner.BodyLinks[role] = bodyBuffer[role];
+                for (var role = 0; role < Roles.Count; role++)
                 {
-                    var rotation = manager.GetComponentData<LocalTransform>(bodies[role].Body).Rotation;
+                    var body = runner.BodyLinks[role].Body;
+                    var rotation = manager.GetComponentData<LocalTransform>(body).Rotation;
                     var bind = Bind(role);
                     runner.CanonicalOffset[role] = math.mul(math.inverse(rotation), new quaternion(bind.X, bind.Y, bind.Z, bind.W));
-                    if (!manager.HasComponent<TorqueDrive>(bodies[role].Body))
-                        manager.AddComponentData(bodies[role].Body, new TorqueDrive());
+                    if (!manager.HasComponent<TorqueDrive>(body))
+                        manager.AddComponentData(body, new TorqueDrive());
                 }
                 runners[rig] = runner;
             }
+            var bodies = runner.BodyLinks;
             if (ragdoll.Mode != RagdollMode.Tracking)
             {
                 runner.Limp = true;
@@ -109,7 +173,8 @@ namespace SA.Reactions
                 runner.State = new BalanceState();
                 runner.Accumulator = ControllerStep;
             }
-            var feetOnGround = Contact(manager, world, bodies[(int)Role.FootLeft].Body, 0).Hit && Contact(manager, world, bodies[(int)Role.FootRight].Body, 1).Hit;
+            var feetOnGround = Contact(manager, world, bodies[(int)Role.FootLeft].Body, out _).Hit
+                && Contact(manager, world, bodies[(int)Role.FootRight].Body, out _).Hit;
             runner.Grounded = feetOnGround ? runner.Grounded + 1 : 0;
             var control = manager.GetComponentData<BalanceControl>(rig);
             if (runner.Grounded < ReadyTicks)
@@ -136,14 +201,14 @@ namespace SA.Reactions
             Apply(manager, bodies, runner);
         }
 
-        static void Release(EntityManager manager, NativeArray<RagdollBody> bodies)
+        static void Release(EntityManager manager, RagdollBody[] bodies)
         {
             for (var role = 0; role < bodies.Length; role++)
                 if (manager.HasComponent<TorqueDrive>(bodies[role].Body))
                     manager.SetComponentData(bodies[role].Body, new TorqueDrive());
         }
 
-        void Tick(EntityManager manager, PhysicsWorld world, Entity rig, NativeArray<RagdollBody> bodies, Runner runner, ref Ragdoll ragdoll)
+        static void Tick(EntityManager manager, PhysicsWorld world, Entity rig, RagdollBody[] bodies, Runner runner, ref Ragdoll ragdoll)
         {
             for (var role = 0; role < Roles.Count; role++)
             {
@@ -164,8 +229,8 @@ namespace SA.Reactions
                 };
                 runner.Drives[role] = BodyDrive.Passive;
             }
-            runner.Feet[0] = Contact(manager, world, bodies[(int)Role.FootLeft].Body, 0);
-            runner.Feet[1] = Contact(manager, world, bodies[(int)Role.FootRight].Body, 1);
+            runner.Feet[0] = Contact(manager, world, bodies[(int)Role.FootLeft].Body, out var leftDistance);
+            runner.Feet[1] = Contact(manager, world, bodies[(int)Role.FootRight].Body, out var rightDistance);
             if (!RagdollPose.Evaluate(manager, rig, out _, out var model))
                 return;
             var origin = manager.GetComponentData<LocalToWorld>(rig);
@@ -178,7 +243,7 @@ namespace SA.Reactions
             }
             var input = new BalanceInput(runner.Targets, ControllerStep);
             var report = StandingController.Tick(in runner.Parameters, ref runner.State, runner.Bodies, runner.Feet, in input, runner.Drives);
-            manager.SetComponentData(rig, new BalanceControl { Enabled = 1, Ready = 1, Decision = (byte)report.Decision, FootContacts = (byte)((runner.Feet[0].Hit ? 1 : 0) | (runner.Feet[1].Hit ? 2 : 0)), Margin = report.Margin, DistanceLeft = LastDistance[0], DistanceRight = LastDistance[1] });
+            manager.SetComponentData(rig, new BalanceControl { Enabled = 1, Ready = 1, Decision = (byte)report.Decision, FootContacts = (byte)((runner.Feet[0].Hit ? 1 : 0) | (runner.Feet[1].Hit ? 2 : 0)), Margin = report.Margin, DistanceLeft = leftDistance, DistanceRight = rightDistance });
             if (report.Decision == Decision.Falling)
             {
                 ragdoll.Mode = RagdollMode.Limp;
@@ -186,7 +251,7 @@ namespace SA.Reactions
             }
         }
 
-        static FootContact Contact(EntityManager manager, PhysicsWorld world, Entity foot, int side)
+        static FootContact Contact(EntityManager manager, PhysicsWorld world, Entity foot, out float distance)
         {
             var transform = manager.GetComponentData<LocalTransform>(foot);
             var index = world.GetRigidBodyIndex(foot);
@@ -199,12 +264,11 @@ namespace SA.Reactions
             };
             if (index < 0 || !world.CastRay(input, out var hit))
             {
-                LastDistance[side] = index < 0 ? -1f : -2f;
+                distance = index < 0 ? -1f : -2f;
                 return new FootContact { Normal = new Float3(0f, 1f, 0f) };
             }
             var bottom = world.Bodies[index].CalculateAabb().Min.y;
-            var distance = bottom - hit.Position.y;
-            LastDistance[side] = distance;
+            distance = bottom - hit.Position.y;
             return new FootContact
             {
                 Hit = distance <= ContactDistance,
@@ -213,7 +277,7 @@ namespace SA.Reactions
             };
         }
 
-        static void Apply(EntityManager manager, NativeArray<RagdollBody> bodies, Runner runner)
+        static void Apply(EntityManager manager, RagdollBody[] bodies, Runner runner)
         {
             for (var role = 0; role < Roles.Count; role++)
             {
