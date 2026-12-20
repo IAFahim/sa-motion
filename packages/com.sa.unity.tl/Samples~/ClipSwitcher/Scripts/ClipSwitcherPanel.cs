@@ -38,6 +38,10 @@ namespace SA.Tl.ClipSwitcher
             mode = new Label("Timeline drives the character");
             var timeline = new Button(PlayTimeline) { text = "Play timeline" };
             var blend = new Slider("Blend seconds", 0f, 1f) { value = BlendSeconds };
+            playing.style.color = Color.white;
+            playing.style.whiteSpace = WhiteSpace.Normal;
+            mode.style.color = new Color(0.78f, 0.9f, 1f);
+            blend.labelElement.style.color = Color.white;
             blend.RegisterValueChangedCallback(change => BlendSeconds = change.newValue);
             var list = new ScrollView();
             list.style.flexGrow = 1;
