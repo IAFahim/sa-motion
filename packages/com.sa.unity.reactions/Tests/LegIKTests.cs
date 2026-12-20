@@ -7,6 +7,7 @@ using Unity.Entities;
 using Unity.Mathematics;
 using Unity.Physics;
 using Unity.Transforms;
+using UnityEngine.TestTools;
 
 namespace SA.Reactions.Tests
 {
@@ -107,6 +108,21 @@ namespace SA.Reactions.Tests
         }
 
         LegIKFoot Leg => manager.GetBuffer<LegIKFoot>(rig)[0];
+
+        [Test]
+        public void ContactWatcherReportsAPlantedFootOnce()
+        {
+            manager.SetName(rig, "watcher rig");
+            var feet = manager.GetBuffer<LegIKFoot>(rig);
+            var leg = feet[0];
+            leg.State.Planted = 1;
+            feet[0] = leg;
+            var watch = world.GetOrCreateSystem<LegIKWatchSystem>();
+            LogAssert.Expect(UnityEngine.LogType.Log, "SA Leg IK on 'watcher rig': feet are planted. Green crosses in the Scene view mark each planted foot (Tools > SA > Show Leg IK Contacts turns them off).");
+            watch.Update(world.Unmanaged);
+            watch.Update(world.Unmanaged);
+            LogAssert.NoUnexpectedReceived();
+        }
 
         void AnimateAndCapture(float3 rigPosition)
         {

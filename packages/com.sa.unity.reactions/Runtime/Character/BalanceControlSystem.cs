@@ -54,9 +54,24 @@ namespace SA.Reactions
             var dt = SystemAPI.Time.DeltaTime;
             var world = SystemAPI.GetSingleton<PhysicsWorldSingleton>().PhysicsWorld;
             using var rigs = new NativeList<Entity>(Allocator.Temp);
-            foreach (var (ragdoll, control, entity) in SystemAPI.Query<RefRO<Ragdoll>, RefRO<BalanceControl>>().WithEntityAccess())
-                if (ragdoll.ValueRO.Spawned == 1 && control.ValueRO.Enabled != 0)
+            foreach (var (ragdoll, control, entity) in SystemAPI.Query<RefRO<Ragdoll>, RefRO<BalanceControl>>()
+                .WithEntityAccess().WithOptions(EntityQueryOptions.IncludeDisabledEntities))
+            {
+                if (ragdoll.ValueRO.Spawned == 1 && control.ValueRO.Enabled != 0 && !manager.HasComponent<Disabled>(entity))
+                {
                     rigs.Add(entity);
+                    continue;
+                }
+                if (!runners.Remove(entity))
+                    continue;
+
+                if (manager.HasBuffer<RagdollBody>(entity))
+                    Release(manager, manager.GetBuffer<RagdollBody>(entity, true).AsNativeArray());
+                var inactive = control.ValueRO;
+                inactive.Ready = 0;
+                inactive.FootContacts = 0;
+                manager.SetComponentData(entity, inactive);
+            }
             foreach (var rig in rigs)
                 Control(manager, world, rig, dt);
         }
@@ -64,11 +79,10 @@ namespace SA.Reactions
         void Control(EntityManager manager, PhysicsWorld world, Entity rig, float dt)
         {
             var ragdoll = manager.GetComponentData<Ragdoll>(rig);
-            var bodies = manager.GetBuffer<RagdollBody>(rig).ToNativeArray(Allocator.Temp);
+            using var bodies = manager.GetBuffer<RagdollBody>(rig, true).ToNativeArray(Allocator.Temp);
             if (!runners.TryGetValue(rig, out var runner))
             {
                 runner = new Runner();
-                var origin = manager.GetComponentData<LocalToWorld>(rig);
                 for (var role = 0; role < Roles.Count; role++)
                 {
                     var rotation = manager.GetComponentData<LocalTransform>(bodies[role].Body).Rotation;
