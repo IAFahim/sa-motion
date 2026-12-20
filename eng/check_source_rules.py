@@ -7,7 +7,8 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
 project = Path(os.environ.get("SA_PROJECT", "/home/i/ruk2"))
-demo_folders = ["Assets/ReactionsDemo", "Assets/SA Demo"]
+demo_folders = [project / "Assets/ReactionsDemo", project / "Assets/SA Demo"]
+demo_folders.extend(project.glob("Assets/Samples/SA Reactions/*/Reactions Demo"))
 harness_name = re.compile(r"Probe|Harness|Telemetry")
 hidden_read = re.compile(r"File\.(?:Exists|ReadAll\w+|OpenRead)\(([^)]*)\)")
 temp_constant = re.compile(r'string\s+(\w+)\s*=\s*"[^"]*Temp/')
@@ -65,7 +66,7 @@ for path in sorted(root.rglob("*.py")):
             offenders.append(f"{relative}:{token.start[0]}: comment")
 
 for folder in demo_folders:
-    for path in sorted((project / folder).rglob("*")):
+    for path in sorted(folder.rglob("*")):
         if path.suffix in (".unity", ".prefab"):
             for found in scene_harness.findall(path.read_text(errors="ignore")):
                 offenders.append(f"{path.relative_to(project)}: test harness in a demo scene ({found.split()[-1]})")
