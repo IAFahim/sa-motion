@@ -189,11 +189,8 @@ public static class ReactionsDemoBuilder
 
     static Transform Target(string name, Vector3 position, Vector3 range)
     {
-        var target = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        target.name = name;
+        var target = new GameObject(name);
         target.transform.position = position;
-        target.transform.localScale = Vector3.one * 0.06f;
-        UnityEngine.Object.DestroyImmediate(target.GetComponent<Collider>());
         var motion = target.AddComponent<SA.IK.IKTargetMotionAuthoring>();
         motion.Range = range;
         return target.transform;

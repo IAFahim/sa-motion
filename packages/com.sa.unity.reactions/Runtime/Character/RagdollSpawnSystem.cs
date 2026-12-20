@@ -82,15 +82,12 @@ namespace SA.Reactions
                 var frameInParent = math.mul(inverseParent, math.mul(childTransform.Rotation, spec.JointFrameInChild));
                 if (ragdoll.JointMode != 2)
                 {
-                    PhysicsJoint joint;
-                    if (ragdoll.JointMode == 1)
-                        joint = PhysicsJoint.CreateBallAndSocket(anchorInParent, float3.zero);
-                    else
-                        PhysicsJoint.CreateRagdoll(
+                    var joint = ragdoll.JointMode == 1
+                        ? PhysicsJoint.CreateBallAndSocket(anchorInParent, float3.zero)
+                        : RagdollRefit.AttachedRagdollJoint(
                             new BodyFrame(new RigidTransform(frameInParent, anchorInParent)),
                             new BodyFrame(new RigidTransform(spec.JointFrameInChild, float3.zero)),
-                            spec.ConeAngle, new Math.FloatRange(spec.PlaneRange.x, spec.PlaneRange.y), new Math.FloatRange(spec.TwistRange.x, spec.TwistRange.y),
-                            out joint, out _);
+                            spec.ConeAngle, new Math.FloatRange(spec.PlaneRange.x, spec.PlaneRange.y), new Math.FloatRange(spec.TwistRange.x, spec.TwistRange.y));
                     var jointEntity = manager.CreateEntity(typeof(PhysicsJoint), typeof(PhysicsConstrainedBodyPair), typeof(PhysicsWorldIndex), typeof(RagdollOwner));
                     manager.SetComponentData(jointEntity, joint);
                     manager.SetComponentData(jointEntity, new RagdollOwner { Rig = rig, Role = spec.Role });

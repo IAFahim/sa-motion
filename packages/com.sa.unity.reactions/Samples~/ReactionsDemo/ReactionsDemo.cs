@@ -105,6 +105,8 @@ public class ReactionsDemo : MonoBehaviour
 
     void Update()
     {
+        if (World.DefaultGameObjectInjectionWorld == null || !World.DefaultGameObjectInjectionWorld.IsCreated || World.DefaultGameObjectInjectionWorld.EntityManager != manager)
+            return;
         clock += Time.deltaTime;
         if (StopAfterSeconds > 0f && clock >= StopAfterSeconds)
             StopPlaying();

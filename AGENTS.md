@@ -211,7 +211,7 @@ Dated 2026-10-31. Numbers come from runs on this machine unless marked not measu
 
 - `MotionVelocity.AngularVelocity` and `PhysicsVelocity.Angular` are in inertia space. Convert before you use them as world angular velocity. A damping term that used them as world values made ragdolls explode.
 - `PhysicsWorld.CalculateVelocityToTarget` takes the step frequency and returns an inertia-space angular result. Compute the velocities yourself in world space.
-- A ragdoll joint with a perpendicular cone of full range is degenerate. Use `PhysicsJoint.CreateRagdoll` primary only, cone at most about 63 degrees, twist about plus or minus 0.1 to 1.2 rad.
+- A ragdoll joint with a perpendicular cone of full range is degenerate. Use `PhysicsJoint.CreateRagdoll` primary only, cone at most about 63 degrees, twist about plus or minus 0.1 to 1.2 rad, and add `Constraint.BallAndSocket()` to it (`RagdollRefit.AttachedRagdollJoint`): the ball and socket lives in the perpendicular joint, and without it limbs come off their parents under load.
 - Apply the pose drive with `PhysicsWorld.ApplyAngularImpulse` between `PhysicsInitializeGroup` and `PhysicsSimulationGroup`. Gains must be rate-independent or a 480 Hz step blows up.
 - Do not copy body positions back to the render skeleton. Write rotations only, plus the pelvis offset at the skeleton root. Copying positions stretched Kyle's mesh.
 - The first controller tick sees no foot contacts because the bodies are not in the physics world yet. Gate on contacts (`BalanceControlSystem.ReadyTicks`).
