@@ -68,7 +68,7 @@ namespace SA.Animation.Tests
         }
 
         [Fact]
-        public void ComputeStatsExcludesInvalidFramesAndGuardsZeroVarianceChannels()
+        public void ComputeStatsExcludesInvalidFramesAndScalesEachWeightGroupByItsMeanChannelSpread()
         {
             var raw = new MotionFeature32[4];
             var meta = new MotionFrameMeta[4];
@@ -107,18 +107,20 @@ namespace SA.Animation.Tests
 
             MotionDatabaseCore.ComputeStats(raw, meta, out var mean, out var invStd);
             Assert.Equal(2f, mean.TrajPosNear.X, 5);
-            Assert.Equal(0.5f, invStd.TrajPosNear.X, 5);
+            Assert.Equal(3f, invStd.TrajPosNear.X, 5);
             Assert.Equal(1f, mean.TrajPosNear.Y, 5);
-            Assert.Equal(1f, invStd.TrajPosNear.Y, 5);
+            Assert.Equal(3f, invStd.TrajPosNear.Y, 5);
+            Assert.Equal(3f, invStd.TrajPosFar.X, 5);
             Assert.Equal(6f, mean.PlanarVelocity.Y, 5);
-            Assert.Equal(0.5f, invStd.PlanarVelocity.Y, 5);
+            Assert.Equal(1f, invStd.PlanarVelocity.X, 5);
+            Assert.Equal(1f, invStd.PlanarVelocity.Y, 5);
             Assert.Equal(1f, mean.ChestDirection.Z, 5);
             Assert.Equal(1f, invStd.ChestDirection.Z, 5);
 
             var std0 = MotionDatabaseCore.Standardize(raw[0], mean, invStd);
-            Assert.Equal(-1f, std0.TrajPosNear.X, 5);
+            Assert.Equal(-6f, std0.TrajPosNear.X, 5);
             Assert.Equal(0f, std0.TrajPosNear.Y, 5);
-            Assert.Equal(-1f, std0.PlanarVelocity.Y, 5);
+            Assert.Equal(-2f, std0.PlanarVelocity.Y, 5);
         }
 
         [Fact]
