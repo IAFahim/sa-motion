@@ -75,6 +75,8 @@ namespace SA.Tl.ClipSwitcher
             panel.Add(mode);
             var transport = new VisualElement();
             transport.style.flexDirection = FlexDirection.Row;
+            transport.style.flexShrink = 0;
+            transport.style.height = 60;
             resume = ActionButton("Pause", Toggle, false);
             resume.name = "pause";
             transport.Add(resume);
@@ -95,6 +97,7 @@ namespace SA.Tl.ClipSwitcher
             });
             var list = new ScrollView { name = "clips" };
             list.style.flexGrow = 1;
+            list.style.flexBasis = 0;
             list.style.minHeight = 50;
             list.style.marginTop = 8;
             foreach (var choice in Choices)

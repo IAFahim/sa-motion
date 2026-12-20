@@ -378,7 +378,7 @@ public class ReactionsDemo : MonoBehaviour
         Label(new Rect(left, top + 39 * scale, width, 36 * scale), info, hint);
         if (StopAfterSeconds > 0f)
             Label(new Rect(left, top + 75 * scale, width, 36 * scale), $"Playback will stop after {StopAfterSeconds:F0} s.", hint);
-        var row = Mathf.Min(width, 910 * scale);
+        var row = Mathf.Min(safe.width - 40 * scale, 910 * scale);
         var rect = new Rect(safe.center.x - row * .5f, Screen.height - safe.yMin - 98 * scale, row / 5f - 5 * scale, 65 * scale);
         var enabled = GUI.enabled;
         GUI.enabled = enabled && ready;
