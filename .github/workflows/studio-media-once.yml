@@ -1,0 +1,38 @@
+name: Upload reviewed preview assets
+on:
+  push:
+    branches: [codex/31-release-baseline]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'IAFahim/sa-motion' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_REPO: IAFahim/sa-motion
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch and verify the reviewed media
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/IAFahim/studio/66f8f60632026e287a854d032b29ba409cb9df9b/Assets/Studio/Editor/Previews/sa-motion%20-%20Clip%20Switcher.jpg" -o clip-switcher-v1.jpg
+          echo "dce1564ef9f8f2afd9cab6b87cdea236152eef5fa9c0731daf15d3d5ff62dc59  clip-switcher-v1.jpg" | sha256sum -c -
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/IAFahim/studio/66f8f60632026e287a854d032b29ba409cb9df9b/docs/previews/clip-switcher.png" -o clip-switcher-v1.png
+          echo "5f80d4f0875e46aefd219557c7d5156bd5a3dcb63cb07d1d7bc79430a40909b1  clip-switcher-v1.png" | sha256sum -c -
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/IAFahim/studio/66f8f60632026e287a854d032b29ba409cb9df9b/Assets/Studio/Editor/Previews/more%20demos%20-%20ReactionsDemoUAL.jpg" -o reactionsdemoual-v1.jpg
+          echo "13a648a4a864941b1482b1d8be4b251208015ed823cc23fff36ad66cce607dbd  reactionsdemoual-v1.jpg" | sha256sum -c -
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/IAFahim/studio/66f8f60632026e287a854d032b29ba409cb9df9b/docs/previews/reactionsdemoual.png" -o reactionsdemoual-v1.png
+          echo "72777d290a2d56880dd7f04f886836dfa8c3b1d955f0df02c424019b1b437270  reactionsdemoual-v1.png" | sha256sum -c -
+      - name: Add only new release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view media --json isPrerelease >/dev/null 2>&1; then
+            gh release create media --target adfa6043fa47dfc430f56e537285dbe5b878c3dc --prerelease --latest=false --title "Studio demo media" --notes "Silent previews and stills for the Studio demo browser. This pre-release contains media only."
+          fi
+          test "$(gh release view media --json isPrerelease --jq .isPrerelease)" = true
+          gh release upload media clip-switcher-v1.jpg clip-switcher-v1.png reactionsdemoual-v1.jpg reactionsdemoual-v1.png
+          gh release view media --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
