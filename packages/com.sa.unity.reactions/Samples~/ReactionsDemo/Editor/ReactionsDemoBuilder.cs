@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using SA;
 using SA.Editor;
 using SA.Reactions;
@@ -10,7 +11,6 @@ using UnityEngine;
 
 public static class ReactionsDemoBuilder
 {
-    const string Directory = "Assets/ReactionsDemo/";
     const string Source = "Assets/SA Demo/Kyle SA Cpu.prefab";
     const string UpperBodyMask = "Assets/SA Demo/UpperBody.mask";
     const string UalModels = "Packages/com.humanoid.clips/Models/";
@@ -23,9 +23,10 @@ public static class ReactionsDemoBuilder
     [MenuItem("Tools/SA/Build Reactions Demo (UAL)")]
     static void OpenUal() => OpenOrBuild("ReactionsDemoUAL", BuildUal);
 
-    static void OpenOrBuild(string name, Func<string> build)
+    static void OpenOrBuild(string name, Func<string, string> build)
     {
-        var path = Directory + name + ".unity";
+        var directory = OutputFolder();
+        var path = directory + name + ".unity";
         if (EditorSceneManager.GetActiveScene().path == path || !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
             return;
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null)
@@ -34,8 +35,8 @@ public static class ReactionsDemoBuilder
             Debug.Log($"SA: opened '{path}'.");
             return;
         }
-        var result = build();
-        var built = AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null ? path : Directory + "ReactionsDemoUAL.unity";
+        var result = build(directory);
+        var built = AssetDatabase.LoadAssetAtPath<SceneAsset>(path) != null ? path : directory + "ReactionsDemoUAL.unity";
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(built) != null && EditorSceneManager.GetActiveScene().path != built)
             EditorSceneManager.OpenScene(built);
         if (result.StartsWith("built ", StringComparison.Ordinal))
@@ -44,36 +45,38 @@ public static class ReactionsDemoBuilder
             Debug.LogWarning("SA: " + result);
     }
 
-    public static string Build()
+    public static string Build() => Build(OutputFolder());
+
+    static string Build(string directory)
     {
         const string name = "ReactionsDemo";
-        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(Directory + name + ".unity") != null)
-            return "built " + Directory + name + ".unity";
+        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(directory + name + ".unity") != null)
+            return "built " + directory + name + ".unity";
         var source = AssetDatabase.LoadAssetAtPath<GameObject>(Source);
         var upper = AssetDatabase.LoadAssetAtPath<AvatarMask>(UpperBodyMask);
         if (source == null || upper == null)
         {
-            var ual = BuildUal();
+            var ual = BuildUal(directory);
             return ual.StartsWith("built ", StringComparison.Ordinal) ? KyleMissing + " " + ual : ual;
         }
-        EnsureFolder();
-        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Ragdoll.prefab") ?? MakePrefab(source, "Kyle Ragdoll", upper, true);
-        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "Kyle Inertial.prefab") ?? MakePrefab(source, "Kyle Inertial", upper, false);
-        return Compose(name, ragdoll, inertial, _ => { });
+        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "Kyle Ragdoll.prefab") ?? MakePrefab(directory, source, "Kyle Ragdoll", upper, true);
+        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "Kyle Inertial.prefab") ?? MakePrefab(directory, source, "Kyle Inertial", upper, false);
+        return Compose(directory, name, ragdoll, inertial, _ => { });
     }
 
-    public static string BuildUal()
+    public static string BuildUal() => BuildUal(OutputFolder());
+
+    static string BuildUal(string directory)
     {
         const string name = "ReactionsDemoUAL";
-        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(Directory + name + ".unity") != null)
-            return "built " + Directory + name + ".unity";
+        if (AssetDatabase.LoadAssetAtPath<SceneAsset>(directory + name + ".unity") != null)
+            return "built " + directory + name + ".unity";
         var model = AssetDatabase.LoadAssetAtPath<GameObject>(UalModels + "UAL1_Standard.fbx");
         if (model == null)
             return "Install the Humanoid Clips package, then choose Build Reactions Demo (UAL).";
-        EnsureFolder();
-        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "UAL Ragdoll.prefab") ?? MakeUalPrefab(model, "UAL Ragdoll", true);
-        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(Directory + "UAL Inertial.prefab") ?? MakeUalPrefab(model, "UAL Inertial", false);
-        return Compose(name, ragdoll, inertial, demo =>
+        var ragdoll = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "UAL Ragdoll.prefab") ?? MakeUalPrefab(directory, model, "UAL Ragdoll", true);
+        var inertial = AssetDatabase.LoadAssetAtPath<GameObject>(directory + "UAL Inertial.prefab") ?? MakeUalPrefab(directory, model, "UAL Inertial", false);
+        return Compose(directory, name, ragdoll, inertial, demo =>
         {
             demo.IdleName = "Idle_Loop";
             demo.LocomotionNames = UalLocomotion;
@@ -82,21 +85,33 @@ public static class ReactionsDemoBuilder
         });
     }
 
-    static void EnsureFolder()
+    static string OutputFolder()
     {
-        if (!AssetDatabase.IsValidFolder("Assets/ReactionsDemo"))
-            AssetDatabase.CreateFolder("Assets", "ReactionsDemo");
+        foreach (var guid in AssetDatabase.FindAssets("ReactionsDemoBuilder t:MonoScript", new[] { "Assets" }))
+        {
+            var script = AssetDatabase.GUIDToAssetPath(guid);
+            if (AssetDatabase.LoadAssetAtPath<MonoScript>(script)?.GetClass() != typeof(ReactionsDemoBuilder))
+                continue;
+
+            var editorFolder = Path.GetDirectoryName(script);
+            var sampleFolder = Path.GetDirectoryName(editorFolder);
+            if (!string.IsNullOrEmpty(sampleFolder))
+                return sampleFolder.Replace('\\', '/') + "/";
+        }
+
+        throw new InvalidOperationException("Import the Reactions Demo sample before building it.");
     }
 
-    static string Compose(string name, GameObject ragdoll, GameObject inertial, Action<ReactionsDemo> configure)
+    static string Compose(string directory, string name, GameObject ragdoll, GameObject inertial, Action<ReactionsDemo> configure)
     {
-        var subPath = Directory + name + "Sub.unity";
+        var subPath = directory + name + "Sub.unity";
         if (AssetDatabase.LoadAssetAtPath<SceneAsset>(subPath) == null)
         {
             var subScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             Place(ragdoll, subScene, new Vector3(-1f, 0f, 0f));
             Place(inertial, subScene, new Vector3(1.4f, 0f, 0f));
-            EditorSceneManager.SaveScene(subScene, subPath);
+            if (!EditorSceneManager.SaveScene(subScene, subPath))
+                return "Could not save " + subPath + ".";
         }
         var main = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
         foreach (var root in main.GetRootGameObjects())
@@ -114,7 +129,7 @@ public static class ReactionsDemoBuilder
         floor.name = "Floor";
         floor.transform.localScale = new Vector3(2f, 1f, 2f);
         UnityEngine.Object.DestroyImmediate(floor.GetComponent<Collider>());
-        var materialPath = Directory + "Floor.mat";
+        var materialPath = directory + "Floor.mat";
         var material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
         if (material == null)
         {
@@ -129,11 +144,13 @@ public static class ReactionsDemoBuilder
         sub.AutoLoadScene = true;
         var demo = new GameObject("Reactions Demo").AddComponent<ReactionsDemo>();
         configure(demo);
-        EditorSceneManager.SaveScene(main, Directory + name + ".unity");
-        return "built " + main.path;
+        var mainPath = directory + name + ".unity";
+        return EditorSceneManager.SaveScene(main, mainPath)
+            ? "built " + mainPath
+            : "Could not save " + mainPath + ".";
     }
 
-    static GameObject MakeUalPrefab(GameObject model, string name, bool ragdoll)
+    static GameObject MakeUalPrefab(string directory, GameObject model, string name, bool ragdoll)
     {
         var instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
         PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
@@ -148,12 +165,12 @@ public static class ReactionsDemoBuilder
         rig.FootIK = !ragdoll;
         if (ragdoll)
             instance.AddComponent<RagdollAuthoring>();
-        var saved = PrefabUtility.SaveAsPrefabAsset(instance, Directory + name + ".prefab");
+        var saved = PrefabUtility.SaveAsPrefabAsset(instance, directory + name + ".prefab");
         UnityEngine.Object.DestroyImmediate(instance);
         return saved;
     }
 
-    static GameObject MakePrefab(GameObject source, string name, AvatarMask upper, bool ragdoll)
+    static GameObject MakePrefab(string directory, GameObject source, string name, AvatarMask upper, bool ragdoll)
     {
         var instance = (GameObject)PrefabUtility.InstantiatePrefab(source);
         PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
@@ -165,7 +182,7 @@ public static class ReactionsDemoBuilder
         rig.FootIK = !ragdoll;
         if (ragdoll)
             instance.AddComponent<RagdollAuthoring>();
-        var path = Directory + name + ".prefab";
+        var path = directory + name + ".prefab";
         var asset = PrefabUtility.SaveAsPrefabAsset(instance, path);
         UnityEngine.Object.DestroyImmediate(instance);
         return asset;

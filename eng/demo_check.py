@@ -8,7 +8,18 @@ from pathlib import Path
 project = Path("/home/i/ruk2")
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
 stepped = "--stepped" in sys.argv
-scene = args[1] if len(args) > 1 else "Assets/ReactionsDemo/ReactionsDemo.unity"
+
+
+def default_scene():
+    samples = project / "Assets/Samples/SA Reactions"
+    for name in ("ReactionsDemo.unity", "ReactionsDemoUAL.unity"):
+        matches = sorted(samples.glob(f"*/Reactions Demo/{name}"), reverse=True)
+        if matches:
+            return matches[0].relative_to(project).as_posix()
+    return "Assets/ReactionsDemo/ReactionsDemo.unity"
+
+
+scene = args[1] if len(args) > 1 else default_scene()
 seconds = args[0] if args else "30"
 telemetry = project / "Temp/sa/demo_telemetry.csv"
 
