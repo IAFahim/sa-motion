@@ -690,6 +690,43 @@ namespace SA.Layers.Tests
         }
 
         [Test]
+        public void DisabledFootLockReleasesBothOwnedAnchorsOnceAndLeavesOtherTargetsAlone()
+        {
+            using var world = new World("SA.Layers.Tests.ReleaseFootLock");
+            var manager = world.EntityManager;
+            var system = world.CreateSystem<FootLockSystem>();
+            var entity = manager.CreateEntity(typeof(Rig), typeof(LocalTransform), typeof(MotionBlackboard),
+                typeof(MotionRigBones), typeof(FootLockConfig), typeof(FootLockState));
+            var disabled = FootLockConfig.Default;
+            disabled.Enabled = 0;
+            manager.SetComponentData(entity, disabled);
+            var previous = new FootLockState();
+            previous.LeftAnchor.LockWeight = .5f;
+            previous.RightAnchor.LockWeight = 1f;
+            manager.SetComponentData(entity, previous);
+            manager.AddBuffer<ClipAsset>(entity);
+            manager.AddBuffer<MaskAsset>(entity);
+            manager.AddBuffer<ClipState>(entity);
+            var constraints = manager.AddBuffer<TwoBoneConstraint>(entity);
+            constraints.Add(new TwoBoneConstraint { Weight = 1f });
+            constraints.Add(new TwoBoneConstraint { Weight = 1f });
+            constraints.Add(new TwoBoneConstraint { Weight = .7f });
+            system.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            var after = manager.GetComponentData<FootLockState>(entity);
+            Assert.AreEqual(0, after.LeftAnchor.LockWeight);
+            Assert.AreEqual(0, after.RightAnchor.LockWeight);
+            constraints = manager.GetBuffer<TwoBoneConstraint>(entity);
+            Assert.AreEqual(0, constraints[0].Weight);
+            Assert.AreEqual(0, constraints[1].Weight);
+            Assert.AreEqual(.7f, constraints[2].Weight);
+            constraints[0] = new TwoBoneConstraint { Weight = .4f, Target = entity };
+            system.Update(world.Unmanaged);
+            manager.CompleteAllTrackedJobs();
+            Assert.AreEqual(.4f, manager.GetBuffer<TwoBoneConstraint>(entity)[0].Weight);
+        }
+
+        [Test]
         public void FootLockSystemPinsStanceFootAndUnlocksSmoothly()
         {
             BuildMirroredHumanoidRigAndClips(out var skeleton, out var clips, out var masks, out var skin, out var rigBones);

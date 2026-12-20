@@ -1,7 +1,7 @@
 Clip Switcher
 =============
 
-A mannequin plays a timeline that switches it from clip to clip: idle, walk, jog, sprint, roll, a sword combo, punches, a spell, a dance, then sitting down and getting up. A panel on the left lists all 84 clips of the Humanoid Clips package. Click one and the character switches to it at once, blending for the time on the slider.
+A mannequin plays a timeline that switches it from clip to clip: idle, walk, jog, sprint, roll, a sword combo, punches, a spell, a dance, then sitting down and getting up. The panel lists the Humanoid Clips motions beside the character, or underneath in portrait. Click one and the character switches to it at once, blending for the time on the slider.
 
 Needs the `com.humanoid.clips` package (the mannequin and the clips) and a Universal render pipeline project.
 
@@ -10,7 +10,9 @@ Build and play
 
 1. **Tools > SA > Build Clip Switcher.** It writes the character prefab, the timeline, two scenes and the panel settings into this folder, then opens `Clip Switcher.unity`.
 2. Press Play. The timeline starts when the character's SubScene loads.
-3. Click a clip in the panel. The panel stops the timeline so it does not switch the character back. **Play timeline** starts the timeline again from the beginning.
+3. Click a clip in the panel. The panel stops the timeline so it does not switch the character back. Use **Blend** to set the transition duration in seconds.
+4. Press **Pause** or drag **Position** to inspect a pose. **Resume** continues the selected clip from that point. **Play timeline** restarts the authored sequence.
+5. If your character uses a different position or height, set **Preview**, **Focus** and **Height** on Clip Switcher Panel. Clear **Frame Character** to keep your own camera framing.
 
 Change it
 ---------

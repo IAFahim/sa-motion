@@ -364,7 +364,11 @@ public class ReactionsDemo : MonoBehaviour
         var scale = Mathf.Min(safe.width, safe.height) / 720f;
         var left = safe.xMin + 20 * scale;
         var top = Screen.height - safe.yMax + 16 * scale;
-        var width = safe.width - 40 * scale;
+        var width = Mathf.Min(558 * scale, safe.width - 160 * scale);
+        var color = GUI.color;
+        GUI.color = new Color(.03f, .07f, .12f, .91f);
+        GUI.DrawTexture(new Rect(left - 12 * scale, top - 6 * scale, width + 24 * scale, (StopAfterSeconds > 0f ? 126 : 90) * scale), Texture2D.whiteTexture);
+        GUI.color = color;
         caption.fontSize = Mathf.RoundToInt(24 * scale);
         button.fontSize = Mathf.RoundToInt(21 * scale);
         hint.fontSize = Mathf.RoundToInt(20 * scale);

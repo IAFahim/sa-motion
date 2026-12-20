@@ -39,7 +39,13 @@ namespace SA.Layers
                 ref DynamicBuffer<TwoBoneConstraint> constraints)
             {
                 if (cfg.Enabled == 0 || !rig.Value.IsCreated || !bones.HasFeet)
+                {
+                    Release(ref constraints, cfg.LeftFootConstraintIndex, lockState.LeftAnchor.LockWeight);
+                    Release(ref constraints, cfg.RightFootConstraintIndex, lockState.RightAnchor.LockWeight);
+                    lockState.LeftAnchor = default;
+                    lockState.RightAnchor = default;
                     return;
+                }
 
                 ref var rigBlob = ref rig.Value.Value;
                 var clipSpan = clips.AsNativeArray().AsReadOnlySpan();
@@ -99,6 +105,17 @@ namespace SA.Layers
                     var rightIkWeight = lockState.RightAnchor.LockWeight > 1e-4f ? 1f : 0f;
                     ApplyConstraint(ref constraints, cfg.RightFootConstraintIndex, rightTarget, rightPoleWorld, rightIkWeight);
                 }
+            }
+
+            static void Release(ref DynamicBuffer<TwoBoneConstraint> constraints, int index, float weight)
+            {
+                if (!(weight > 1e-4f) || (uint)index >= (uint)constraints.Length)
+                    return;
+                var constraint = constraints[index];
+                if (constraint.Target != Entity.Null || constraint.Pole != Entity.Null)
+                    return;
+                constraint.Weight = 0f;
+                constraints[index] = constraint;
             }
 
             static bool HasActiveExternalReach(in DynamicBuffer<TwoBoneConstraint> constraints, int slotIndex, int otherFootSlotIndex)
