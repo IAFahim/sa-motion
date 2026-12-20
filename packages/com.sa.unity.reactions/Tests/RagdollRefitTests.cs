@@ -60,20 +60,7 @@ namespace SA.Reactions.Tests
         {
             using var world = new World("SA.BalanceDisable");
             var manager = world.EntityManager;
-            manager.CreateSingleton(default(PhysicsWorldSingleton));
-            var rig = manager.CreateEntity(typeof(LocalToWorld));
-            manager.SetComponentData(rig, new LocalToWorld { Value = float4x4.identity });
-            manager.AddComponentData(rig, new Ragdoll { Spawned = 1, Mode = RagdollMode.Limp });
-            manager.AddComponentData(rig, new BalanceControl { Enabled = 1 });
-            var body = manager.CreateEntity(typeof(LocalTransform));
-            manager.SetComponentData(body, LocalTransform.FromPosition(float3.zero));
-            var bodies = manager.AddBuffer<RagdollBody>(rig);
-            for (var role = 0; role < SA.Humanoid.Roles.Count; role++)
-                bodies.Add(new RagdollBody { Body = body });
-
-            var system = world.GetOrCreateSystemManaged<BalanceControlSystem>();
-            system.Update();
-
+            var rig = StartBalanceRunner(world, out var body, out var system);
             manager.SetComponentData(body, new TorqueDrive { MaxTorque = 20f });
             manager.SetComponentData(rig, new BalanceControl
             {
@@ -89,6 +76,99 @@ namespace SA.Reactions.Tests
             var inactive = manager.GetComponentData<BalanceControl>(rig);
             Assert.AreEqual(0, inactive.Ready);
             Assert.AreEqual(0, inactive.FootContacts);
+        }
+
+        [TestCase("root")]
+        [TestCase("ragdoll")]
+        [TestCase("control")]
+        [TestCase("bodies")]
+        [TestCase("body transform")]
+        public void LosingARegisteredRigClearsTorqueOnSurvivingBodies(string removed)
+        {
+            using var world = new World("SA.BalanceRetire");
+            var manager = world.EntityManager;
+            var rig = StartBalanceRunner(world, out var body, out var system);
+            manager.SetComponentData(body, new TorqueDrive { MaxTorque = 20f });
+            manager.SetComponentData(rig, new BalanceControl { Enabled = 1, Ready = 1, FootContacts = 3 });
+            switch (removed)
+            {
+                case "root": manager.DestroyEntity(rig); break;
+                case "ragdoll": manager.RemoveComponent<Ragdoll>(rig); break;
+                case "control": manager.RemoveComponent<BalanceControl>(rig); break;
+                case "bodies": manager.RemoveComponent<RagdollBody>(rig); break;
+                case "body transform": manager.RemoveComponent<LocalTransform>(body); break;
+            }
+            system.Update();
+
+            Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(body).MaxTorque);
+            if (manager.HasComponent<BalanceControl>(rig))
+            {
+                var control = manager.GetComponentData<BalanceControl>(rig);
+                Assert.AreEqual(0, control.Ready);
+                Assert.AreEqual(0, control.FootContacts);
+            }
+            manager.SetComponentData(body, new TorqueDrive { MaxTorque = 4f });
+            system.Update();
+            Assert.AreEqual(4f, manager.GetComponentData<TorqueDrive>(body).MaxTorque,
+                "A retired runner must stop writing to its former body.");
+        }
+
+        [Test]
+        public void ReplacingABodyRetiresTheOldDriveAndRegistersTheNewBody()
+        {
+            using var world = new World("SA.BalanceReplace");
+            var manager = world.EntityManager;
+            var rig = StartBalanceRunner(world, out var original, out var system);
+            manager.SetComponentData(original, new TorqueDrive { MaxTorque = 20f });
+            var replacement = manager.CreateEntity(typeof(LocalTransform));
+            manager.SetComponentData(replacement, LocalTransform.FromPosition(float3.zero));
+            var bodies = manager.GetBuffer<RagdollBody>(rig);
+            for (var role = 0; role < bodies.Length; role++)
+                bodies[role] = new RagdollBody { Body = replacement };
+            system.Update();
+
+            Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(original).MaxTorque);
+            Assert.IsTrue(manager.HasComponent<TorqueDrive>(replacement));
+            Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(replacement).MaxTorque);
+        }
+
+        [Test]
+        public void DestroyingBalanceReleasesBodiesInItsOwnWorld()
+        {
+            using var world = new World("SA.BalanceDestroy");
+            using var other = new World("SA.BalanceOther");
+            var manager = world.EntityManager;
+            var rig = StartBalanceRunner(world, out var body, out var system);
+            StartBalanceRunner(other, out var otherBody, out _);
+            manager.SetComponentData(body, new TorqueDrive { MaxTorque = 20f });
+            manager.SetComponentData(rig, new BalanceControl { Enabled = 1, Ready = 1, FootContacts = 3 });
+            other.EntityManager.SetComponentData(otherBody, new TorqueDrive { MaxTorque = 10f });
+
+            world.DestroySystemManaged(system);
+
+            Assert.AreEqual(0f, manager.GetComponentData<TorqueDrive>(body).MaxTorque);
+            Assert.AreEqual(0, manager.GetComponentData<BalanceControl>(rig).Ready);
+            Assert.AreEqual(0, manager.GetComponentData<BalanceControl>(rig).FootContacts);
+            Assert.AreEqual(10f, other.EntityManager.GetComponentData<TorqueDrive>(otherBody).MaxTorque);
+        }
+
+        static Entity StartBalanceRunner(World world, out Entity body, out BalanceControlSystem system)
+        {
+            var manager = world.EntityManager;
+            manager.CreateSingleton(default(PhysicsWorldSingleton));
+            var rig = manager.CreateEntity(typeof(LocalToWorld));
+            manager.SetComponentData(rig, new LocalToWorld { Value = float4x4.identity });
+            manager.AddComponentData(rig, new Ragdoll { Spawned = 1, Mode = RagdollMode.Limp });
+            manager.AddComponentData(rig, new BalanceControl { Enabled = 1 });
+            body = manager.CreateEntity(typeof(LocalTransform));
+            manager.SetComponentData(body, LocalTransform.FromPosition(float3.zero));
+            var bodies = manager.AddBuffer<RagdollBody>(rig);
+            for (var role = 0; role < SA.Humanoid.Roles.Count; role++)
+                bodies.Add(new RagdollBody { Body = body });
+
+            system = world.GetOrCreateSystemManaged<BalanceControlSystem>();
+            system.Update();
+            return rig;
         }
 
         static Rig CreateRig(byte jointMode, float3 velocity)
