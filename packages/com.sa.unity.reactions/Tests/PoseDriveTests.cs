@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Core;
@@ -13,6 +12,27 @@ using Collider = Unity.Physics.Collider;
 
 namespace SA.Reactions.Tests
 {
+    static class ReactionTestSystems
+    {
+        public static void AddPhysics(World world, params Type[] drivers)
+        {
+            var systems = new List<Type>
+            {
+                typeof(FixedStepSimulationSystemGroup),
+                typeof(BeginFixedStepSimulationEntityCommandBufferSystem),
+                typeof(EndFixedStepSimulationEntityCommandBufferSystem),
+                typeof(TransformSystemGroup),
+                typeof(ParentSystem),
+                typeof(LocalToWorldSystem)
+            };
+            foreach (var type in DefaultWorldInitialization.GetAllSystems(WorldSystemFilterFlags.All))
+                if (type.Assembly == typeof(PhysicsSystemGroup).Assembly)
+                    systems.Add(type);
+            systems.AddRange(drivers);
+            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(world, systems);
+        }
+    }
+
     sealed class Arm : IDisposable
     {
         public World World;
@@ -29,9 +49,7 @@ namespace SA.Reactions.Tests
         public static Arm Create(float3 gravity, bool parentDynamic, quaternion parentRotation, quaternion childRotation, float3 capsuleStart, float3 capsuleEnd, PoseDrive drive, float step)
         {
             var arm = new Arm { World = new World("SA.Reactions.Arm"), Step = step };
-            var systems = DefaultWorldInitialization.GetAllSystems(WorldSystemFilterFlags.All)
-                .Where(type => type.Assembly.GetName().Name == "Unity.Physics" || type == typeof(PoseDriveSystem)).ToList();
-            DefaultWorldInitialization.AddSystemsToRootLevelSystemGroups(arm.World, systems);
+            ReactionTestSystems.AddPhysics(arm.World, typeof(PoseDriveSystem));
             arm.physics = arm.World.GetExistingSystemManaged<PhysicsSystemGroup>();
             var manager = arm.Manager;
             var physicsStep = PhysicsStep.Default;

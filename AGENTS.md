@@ -1,3 +1,7 @@
+## Start here
+
+Pull and read [Unity CLI field notes](https://github.com/IAFahim/unity-cli-skill/blob/main/skills/unity-cli-field-notes/SKILL.md) before Unity work. Follow its owner rules, including one locked Editor, generated serialized assets, per-world Burst jobs, Inspector references, no code comments and zero new warnings.
+
 # Rules for every agent working in this repository
 
 Read this file and your one work packet in `docs/work-packets.md`.
