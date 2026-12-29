@@ -12,7 +12,8 @@ namespace SA.Animation
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Quaternion Nlerp(Quaternion a, Quaternion b, float x)
         {
-            var target = Align(b, a);
+            var dot = Quaternion.Dot(b, a);
+            var target = Finite(dot < 0f || (dot == 0f && NegativeCanonicalSign(b) != NegativeCanonicalSign(a)) ? -b : b, Quaternion.Identity);
             var t = Scalar.Finite(x);
             return Quaternion.Normalize(new Quaternion(
                 a.X + (target.X - a.X) * t,
