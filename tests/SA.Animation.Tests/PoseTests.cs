@@ -359,6 +359,47 @@ public class PoseMathTests
         }
     }
 
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.5f)]
+    [InlineData(0.75f)]
+    public void OrthogonalQuaternionMeanIgnoresEitherInputSign(float weight)
+    {
+        var first = Pose.Identity;
+        var second = Pose.Identity;
+        var halfTurn = new Quaternion(1f, 0f, 0f, 0f);
+        var expected = Quaternion.Normalize(new Quaternion(weight, 0f, 0f, 1f - weight));
+        for (var signs = 0; signs < 4; signs++)
+        {
+            first.Rotation = (signs & 1) == 0 ? Quaternion.Identity : -Quaternion.Identity;
+            second.Rotation = (signs & 2) == 0 ? halfTurn : -halfTurn;
+            var mean = PoseMath.Mean(PoseMath.Add(PoseMath.Add(default, first, 1f - weight), second, weight));
+            Assert.InRange(PoseFixtures.RotationGap(mean.Rotation, expected), 0f, 1e-5f);
+        }
+    }
+
+    [Theory]
+    [InlineData(0.25f)]
+    [InlineData(0.5f)]
+    [InlineData(0.75f)]
+    public void CanonicalOverrideOrthogonalMeanIgnoresEitherInputSign(float weight)
+    {
+        var contributions = new[] { new ClipContribution(new ClipHandle(0, 1), 0, 1f - weight), new ClipContribution(new ClipHandle(1, 1), 0, weight) };
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, 2) };
+        var reference = new[] { Pose.Identity };
+        var decoded = new[] { Pose.Identity, Pose.Identity };
+        var output = new Pose[1];
+        var halfTurn = new Quaternion(1f, 0f, 0f, 0f);
+        var expected = Quaternion.Normalize(new Quaternion(weight, 0f, 0f, 1f - weight));
+        for (var signs = 0; signs < 4; signs++)
+        {
+            decoded[0].Rotation = (signs & 1) == 0 ? Quaternion.Identity : -Quaternion.Identity;
+            decoded[1].Rotation = (signs & 2) == 0 ? halfTurn : -halfTurn;
+            Assert.Equal(AnimationError.None, CanonicalBlend.Evaluate(contributions, layers, decoded, [], [], reference, output));
+            Assert.InRange(PoseFixtures.RotationGap(output[0].Rotation, expected), 0f, 1e-5f);
+        }
+    }
+
     [Fact]
     public void NonFiniteFieldsFallBackToTheirNeutralValues()
     {

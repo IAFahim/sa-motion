@@ -66,13 +66,18 @@ namespace SA.Animation
 
         internal static Quaternion AddRotation(Quaternion sum, Quaternion sample, float weight, Quaternion anchor)
         {
-            var rotation = Quaternion.Dot(sample, anchor) < 0f ? -sample : sample;
+            var dot = Quaternion.Dot(sample, anchor);
+            var rotation = dot < 0f || (dot == 0f && NegativeCanonicalSign(sample) != NegativeCanonicalSign(anchor)) ? -sample : sample;
             return new Quaternion(
                 sum.X + rotation.X * weight,
                 sum.Y + rotation.Y * weight,
                 sum.Z + rotation.Z * weight,
                 sum.W + rotation.W * weight);
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static bool NegativeCanonicalSign(Quaternion q) =>
+            q.W < 0f || (q.W == 0f && (q.X < 0f || (q.X == 0f && (q.Y < 0f || (q.Y == 0f && q.Z < 0f)))));
 
         public static Pose Mean(in PoseSum sum)
         {
