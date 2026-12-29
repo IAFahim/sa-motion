@@ -102,6 +102,74 @@ public class TimelineFoundationTests
     }
 
     [Fact]
+    public void NewRigEpochCanReplaceLargerHistoryWithSmallerBuffers()
+    {
+        var state = default(PoseFrameState);
+        var oldBones = new BoneFrameState[2];
+        var oldBoneScratch = new BoneFrameState[2];
+        var oldOutput = new Pose[2];
+        var oldScratch = new Pose[2];
+        var oldContributions = new[]
+        {
+            new ClipContribution(new ClipHandle(0, 1), 0, .5f),
+            new ClipContribution(new ClipHandle(1, 1), 0, .5f),
+            new ClipContribution(new ClipHandle(2, 1), 0, 1, 1)
+        };
+        var oldLayers = new[] { new LayerInput(0, ClipMode.Override, 0, 2), new LayerInput(1, ClipMode.Additive, 2, 1) };
+        var previous = new ClipContribution[3];
+        var previousLayers = new LayerInput[2];
+        var oldPose = new[] { SharedCodecTests.At(new Float3(2, 0, 0)), SharedCodecTests.At(new Float3(3, 0, 0)) };
+        Assert.Equal(AnimationError.None, TimelinePose.Evaluate(new AnimationFrame(10, 1, 6, 1, .01f),
+            oldContributions, oldLayers, true, oldPose, [], ref state, oldBones, oldBoneScratch, previous, previousLayers, oldOutput, oldScratch, out var action));
+        Assert.Equal(FrameAction.Initialized, action);
+        Assert.Equal(3, state.ContributionCount);
+        Assert.Equal(2, state.LayerCount);
+        Assert.Equal(2, state.BoneCount);
+        var oldState = state;
+
+        var contributions = new[] { new ClipContribution(new ClipHandle(3, 1), 0, 1) };
+        var layers = new[] { new LayerInput(0, ClipMode.Override, 0, 1) };
+        var smallerPrevious = new ClipContribution[1];
+        var smallerLayers = new LayerInput[1];
+        Assert.Equal(AnimationError.InvalidFrame, TimelinePose.Evaluate(new AnimationFrame(11, 1, 7, 1.01, .01f),
+            contributions, layers, true, oldPose, [], ref state, oldBones, oldBoneScratch, smallerPrevious, smallerLayers, oldOutput, oldScratch, out action));
+        Assert.Equal(oldState, state);
+        Assert.Equal(oldPose, oldOutput);
+
+        var bones = new BoneFrameState[1];
+        var boneScratch = new BoneFrameState[1];
+        var output = new[] { Pose.Identity };
+        var scratch = new Pose[1];
+        var destination = new[] { SharedCodecTests.At(new Float3(-7, 0, 0)) };
+        var newFrame = new AnimationFrame(0, 2, 1, 0, .01f);
+        Assert.Equal(AnimationError.NeedsData, TimelinePose.Evaluate(newFrame,
+            contributions, layers, false, [], [], ref state, bones, boneScratch, smallerPrevious, smallerLayers, output, scratch, out action));
+        Assert.Equal(1u, state.LastFrame.RigEpoch);
+        Assert.Equal((byte)1, state.Waiting);
+        Assert.Equal(Pose.Identity, output[0]);
+        Assert.Equal(AnimationError.None, TimelinePose.Evaluate(newFrame,
+            contributions, layers, true, destination, [], ref state, bones, boneScratch, smallerPrevious, smallerLayers, output, scratch, out action));
+        Assert.Equal(FrameAction.Initialized, action);
+        Assert.Equal(2u, state.LastFrame.RigEpoch);
+        Assert.Equal(1, state.ContributionCount);
+        Assert.Equal(1, state.LayerCount);
+        Assert.Equal(1, state.BoneCount);
+        Assert.Equal(0f, state.Duration);
+        Assert.Equal(0f, state.Elapsed);
+        Assert.Equal((byte)0, state.Waiting);
+        Assert.Equal(destination[0], output[0]);
+        Assert.Equal(destination[0], bones[0].History.Current);
+        Assert.Equal(destination[0], bones[0].History.Previous);
+        Assert.Equal(1u, bones[0].History.Count);
+        Assert.Equal(contributions[0], smallerPrevious[0]);
+        Assert.Equal(layers[0], smallerLayers[0]);
+
+        Assert.Equal(AnimationError.None, TimelinePose.Evaluate(newFrame,
+            contributions, layers, true, destination, [], ref state, bones, boneScratch, smallerPrevious, smallerLayers, output, scratch, out action));
+        Assert.Equal(FrameAction.Reused, action);
+    }
+
+    [Fact]
     public void CanonicalLayerMasksAndLogAdditiveRespectStableOrder()
     {
         var reference = new[] { Pose.Identity, SharedCodecTests.At(new Float3(0, 1, 0)) };
