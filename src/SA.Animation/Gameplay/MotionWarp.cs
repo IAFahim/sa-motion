@@ -71,7 +71,7 @@ namespace SA.Animation
             var stepFraction = remaining > 1e-4f ? Clamp01((nextAlpha - prevAlpha) / remaining) : nextAlpha > prevAlpha ? 1f : 0f;
             var finalDelta = safeDelta;
 
-            if (window.WarpTranslation != 0 && window.TargetPosition.IsFinite)
+            if (stepFraction > 0f && window.WarpTranslation != 0 && window.TargetPosition.IsFinite)
             {
                 var predictedPos = safePos + safeDelta;
                 var error = window.TargetPosition - predictedPos;

@@ -299,6 +299,29 @@ namespace SA.Animation.Tests
             Assert.Equal(Quaternion.Identity, pose.Rotation);
         }
 
+        [Theory]
+        [InlineData(.997f, 0f)]
+        [InlineData(.997f, .01f)]
+        [InlineData(.996f, 0f)]
+        [InlineData(.996f, .01f)]
+        public void MotionWarpZeroProgressPreservesRootDeltaAcrossFiniteExtremes(float next, float cap)
+        {
+            var window = new MotionWarpWindow
+            {
+                TargetPosition = new Float3(float.MaxValue, 1f, 3f),
+                EndPhase = 1f,
+                MaxTranslationPerStep = cap,
+                WarpTranslation = 1
+            };
+            var current = new Float3(-float.MaxValue, 0f, 0f);
+            var delta = new Float3(.125f, -.25f, .5f);
+            var step = MotionWarp.EvaluateStep(current, Quaternion.Identity, .997f, next, window, delta);
+            Assert.Equal((byte)1, step.Active);
+            Assert.Equal(MotionWarp.SmoothAlpha(next, 0f, 1f), step.Alpha);
+            Assert.Equal(delta.X, step.DeltaPosition.X);
+            Assert.Equal(delta, step.DeltaPosition);
+        }
+
         [Fact]
         public void MotionWarpPausedFramesKeepPoseAcrossWindowBoundariesAndCaps()
         {
